@@ -310,7 +310,7 @@
 >
 > 2026-12-28 订正：上一条的条件只剩 VENG1，不再看定时器。VENG1=1 就 block，叫醒它的是中断；VENG1=0 而且有人排队才 yield。所以 VENG1=1、在 WFI 前后轮询 CNTP 或内存的 guest，共用 pCPU 时会一直睡到有中断；独占时每 10 ms 的时间片中断仍让它往下走（实时 vCPU 没有时间片，除外）。Linux 的空闲 CPU 没有定时器可等时会停掉 CNTV，两个这样的 vCPU 按旧条件会一直互相 yield。只想交出 pCPU 的桩 guest 用 `svm_yield()`：关掉 CPU 接口再 WFI（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
 >
-> 2026-12-29 订正：等 CNTP 的 guest 不再一直睡。PPI 30 在本 vCPU 的 GICR 里已使能时，`vtimer_wake_arm` 取 CNTV 和 CNTP 中较早的截止时间，WFI 和 CPU_SUSPEND 都到期返回。PPI 30 仍不投递；只轮询内存的 guest 仍会睡到有中断（[arm-guest-visible-gaps](../../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。
+> 2026-12-29 订正：等 CNTP 的 guest 不再一直睡。PPI 30 在本 vCPU 的 GICR 里已使能时，`vtimer_wake_arm` 取 CNTV 和 CNTP 中较早的截止时间，WFI 和 CPU_SUSPEND 都到期返回。PPI 30 仍不投递；只轮询内存的 guest 仍会睡到有中断（[arm-guest-visible-gaps](../../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。同日补：睡下之后才由兄弟 vCPU 使能 PPI 30 也会醒，那次 `ISENABLER0` 写叫醒它，再 WFI 时装上截止时间（[irq-steal](../../superpowers/specs/2026-12-29-irq-steal.md)）。
 >
 > 2026-12-26 补：清 TWI 的条件从“队列空”改为 `sched_idle_may_sleep`：队列空，而且没有欠着的暂停或重启。否则空闲 guest 的 wfi 不陷入，重启写回只能每个时间片做 2 ms（[spec](../../superpowers/specs/2026-12-26-reboot-scrub-idle-neighbour.md)）。
 >

@@ -73,8 +73,8 @@ TCG 的时间不代表真机，这里只看“会不会”和各修正的相对�
 | 路径 | 目标不是当前 vCPU 时 | 目标是当前 vCPU 时 |
 |---|---|---|
 | `ICC_SGI1R/SGI0R/ASGI1R`，vITS 命令，软件 SPI，写 GICD/GICR（下两行除外） | 0 个 kick | 占的是攻击者自己的时间片，10 ms 到期 |
-| 直通 SPI 的 `GICD_ICPENDR` / `ISPENDR` | **不限次数**，不经 `vgic_kick`（G6，2026-12-29 审查后订正） | 同上 |
-| 兄弟帧的 `GICR_ISENABLER0` 第 27 位 | 受害者关着 PPI 27 且定时器线为高时**不限次数**（G7，同上） | 同上 |
+| 直通 SPI 的 `GICD_ICPENDR` / `ISPENDR` | **不限次数**，不经 `vgic_kick`（G6，2026-12-29 审查后订正；同日已修，见 [irq-steal](2026-12-29-irq-steal.md)） | 同上 |
+| 兄弟帧的 `GICR_ISENABLER0` 第 27 位 | 受害者关着 PPI 27 且定时器线为高时**不限次数**（G7，同上；已修） | 同上 |
 | 唤醒 BLOCKED 的 vCPU（`sched_wake`） | 每次 BLOCKED→RUNNABLE 一个；再睡要先轮到它跑，所以受害者每个时间片约 1 个 | — |
 | PSCI CPU_ON | 要先 CPU_OFF，同上 | — |
 | 设备中断（直通 SPI、LPI） | 仍会打断（G2） | — |
@@ -271,10 +271,10 @@ VM0.0 与 VM1.0 都不停地跑，安静时各占约一半，所以比的是同�
 - G4 `sgi_lock` 是全局的，SGI 风暴会让别的 VM 的 SGI 和 flush 排队。票号锁，最多等其他 pCPU 各一次很短的持有，未测。
 - G5 guest 触发的广播 TLBI、缓存维护对别的 pCPU 的影响，不在本片。
 - G6 直通 SPI 路由到共享 pCPU 上已换下的 vCPU 时，兄弟 vCPU 写 `GICD_ICPENDR` 会当场 `gic_spi_clear_active`。之后再写 `ISPENDR`，或电平线本来就为高，
-  受害者的 pCPU 就再收一个物理中断；可以循环，不限次数。前提是攻击者有一条直通 SPI。比本片早（host 模型已**复现**）。见第 11 节。
+  受害者的 pCPU 就再收一个物理中断；可以循环，不限次数。前提是攻击者有一条直通 SPI。比本片早（host 模型已**复现**）。2026-12-29 已修：[irq-steal](2026-12-29-irq-steal.md)。
 - G7 写兄弟帧的 `GICR_ISENABLER0` 第 27 位，会直接打开那个 pCPU 的物理 PPI 27，不看当前是谁。当前的受害者自己关着 PPI 27、定时器线又为高时，每次写多一个 PPI。
-  不需要直通。比本片早（host 模型已**复现**）。见第 11 节。
-- G8 `test-qemu-kick` 的门限离坏的一侧太近，机器忙的那条路没有证据，见第 10 节 m1、m2。
+  不需要直通。比本片早（host 模型已**复现**）。2026-12-29 已修：[irq-steal](2026-12-29-irq-steal.md)。
+- G8 `test-qemu-kick` 的门限离坏的一侧太近，机器忙的那条路没有证据，见第 10 节 m1、m2。2026-12-29 已改：[irq-steal](2026-12-29-irq-steal.md) 第 3.4 节（60%，两组坏才失败）。
 
 ## 9. 要改的参考页
 
@@ -359,5 +359,5 @@ RK3588（`stack16/board/kick-table.txt`，每个镜像 3 组，表中是范围�
 
 ## 11. 下一片：不经 `vgic_kick` 的物理中断
 
-G6、G7 与 PPI 30 的迟到使能另立一片，设计、原型和验收见 irq-steal（下一片，规格尚未合入）（arm64，没有新 ABI）。
+G6、G7 与 PPI 30 的迟到使能另立一片，设计、原型和验收见 [irq-steal](2026-12-29-irq-steal.md)（arm64，没有新 ABI）。2026-12-29：已修。
 原型推翻了本节原来“欠一次解除、SPI 保持 Active”的方案：guest 在处理函数里改路由再 EOI，硬件自己就解除了，所以改为扣住物理使能。

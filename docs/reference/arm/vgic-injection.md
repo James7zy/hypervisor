@@ -43,7 +43,7 @@ vCPU 的 pCPU。
 
 > 2026-12-25 补：HW=1 的直通 SPI 项可能比它的绑定活得久（Service VM 在 VM 运行时释放这条线）。EL2 按 LR 的 pINTID 代做的物理动作（DIR 陷入的 `gic_deactivate`、ICACTIVER / ICPENDR 清掉 HW 副本、CPU_OFF、HW 副本 Active 时交给物理 pending）都经 `vgicd_spi_hw`，在 `pt_lock` 下核对 `pt_phys[vINTID] == pINTID` 才动硬件。每次释放让 VM 的 `pt_gen` 加 1；`vgic_flush` 开头（`pt_check`）发现它变了，就把 LR1..3 里绑定已变的 HW 项改成软件副本（`vgic_lr_unlink`：保留 Active，丢掉 Pending、HW 位和 pINTID，只有 Pending 的整项清掉），再记下 `pt_seen`；没变时只多一次 acquire 读和比较。线给另一个 VM 之前要等这次确认（`ptdev.c` 的 `drained`，见[报告](../../reports/2026-12-25-arm-pt-lr-withdraw.md)）。2026-12-28 补：EL2 代发 DIR 之后先 `isb; dsb ish`，再 `vgic_flush`，否则可能在停用还没完成时就记下 `pt_seen`；guest 自己的停用由陷入入口的 `dsb nsh` 覆盖（[spec](../../superpowers/specs/2026-12-28-passthrough-release-gaps.md)）。
 
-> 2026-12-24 补：物理 IROUTER 跟着改时，先 `gic_spi_disable`（ICENABLER，等 RWP），写完再 `gic_spi_enable`：GIC-600 勘误 1494863（只有搜索摘要）说写已使能 SPI 的 IROUTER 可能卡住，Linux 也是先 mask 再写。物理一侧的 bind、unbind（`vgicd_spi_bind`：按此刻的 IROUTER 配置、使能、记 `pt_phys`；`vgicd_spi_unbind`：清 `pt_phys`、关线）和这一段整段在同一把叶子锁（`vgic_v3_mmio.c` 的 `pt_lock`）下（2026-12-25 补：guest 写 `ISPENDR` / `ICPENDR` 时，绑定了直通线的位在这把锁下再读一次绑定并操作物理线，逐位取放，软件 SPI 和 word 0 不取锁，`ICPENDR` 在 `vgic_lock` 之内取；见[spec](../../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)），EL2 按 HW 项代做的物理动作也在这把锁下核对绑定（2026-12-25 补，`vgicd_spi_hw`，见上一条），改路由落不到它们的两步之间，所以不会重新打开已释放的线，bind 也不会用中途改掉的路由。目标 vCPU 没变的 IROUTER 写不算改路由，不碰硬件，也不搬 pending 集合（`irouter_write`）。guest 改路由后在另一个 PE 上失活，是规范允许的（IHI 0069G §4.1.1）。见[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)。
+> 2026-12-24 补：物理 IROUTER 跟着改时，先 `gic_spi_disable`（ICENABLER，等 RWP），写完再 `gic_spi_enable`（2026-12-29 改：经 `spi_rearm`，目标不是当前 vCPU 时等它换入）：GIC-600 勘误 1494863（只有搜索摘要）说写已使能 SPI 的 IROUTER 可能卡住，Linux 也是先 mask 再写。物理一侧的 bind、unbind（`vgicd_spi_bind`：按此刻的 IROUTER 配置、使能、记 `pt_phys`；`vgicd_spi_unbind`：清 `pt_phys`、关线）和这一段整段在同一把叶子锁（`vgic_v3_mmio.c` 的 `pt_lock`）下（2026-12-25 补：guest 写 `ISPENDR` / `ICPENDR` 时，绑定了直通线的位在这把锁下再读一次绑定并操作物理线，逐位取放，软件 SPI 和 word 0 不取锁，`ICPENDR` 在 `vgic_lock` 之内取；见[spec](../../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)），EL2 按 HW 项代做的物理动作也在这把锁下核对绑定（2026-12-25 补，`vgicd_spi_hw`，见上一条），改路由落不到它们的两步之间，所以不会重新打开已释放的线，bind 也不会用中途改掉的路由。目标 vCPU 没变的 IROUTER 写不算改路由，不碰硬件，也不搬 pending 集合（`irouter_write`）。guest 改路由后在另一个 PE 上失活，是规范允许的（IHI 0069G §4.1.1）。见[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)。
 
 ```mermaid
 sequenceDiagram
@@ -93,7 +93,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 | `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、放进新目标的集合（`vgic_spi_follow`，与写路由在同一段 `vgic_lock` 内；放锁后 `vgic_spi_notify`）；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交）。2026-12-24 补：只在目标 vCPU 变了时；直通 SPI 的物理路由在关着这条线时改（见上） |
 | `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，别的 pCPU 的当前 vCPU 则 kick，都不是的等换入（2026-12-29 改） |
 | `ISPENDR` | SPI 32..1019（不含第 0 字，它在 ARE 下是 RES0）按路由投到目标 vCPU 的集合，与外设来的 SPI 同一条路；未使能的先留在集合里，使能后再送。直通 SPI 改为在物理分发器上置 pending（`gic_spi_set_pending`），由 EL2 照常 ack 后以 HW 链接注入 |
-| `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI；软件电平线在集合里被清掉时，和 LR 里完成一样报告重采样（`virq_eoi`），线仍拉高就重新 pending；已在 LR 里的副本也清掉 pending（`vgic_lr_clear_vcpu`，见下） |
+| `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI（2026-12-29 补：先关线，之后由 `spi_rearm` 打开或扣住，见第 4 节的屏障规则）；软件电平线在集合里被清掉时，和 LR 里完成一样报告重采样（`virq_eoi`），线仍拉高就重新 pending；已在 LR 里的副本也清掉 pending（`vgic_lr_clear_vcpu`，见下） |
 | `ICACTIVER` | 清掉 LR 里副本的 active（`vgic_lr_clear_vcpu`） |
 | `ISACTIVER` | 路由到写者自己、且不是直通的 SPI，在它的 live LR 里置 Active（`vgic_activate`）；其余忽略（`shortcut:`） |
 
@@ -148,11 +148,11 @@ guest 写 `GICR_ICENABLER0` 后为屏蔽，定时器照样触发，线保持拉�
 `vgic_restore` 按切入 vCPU 自己的值写物理 enable（按 pCPU 缓存，状态不变时不写），共享 pCPU 的其它 vCPU 不受影响。
 只有写自己的帧才立即屏蔽物理 PPI；写别的 vCPU 的帧只记在那个 vCPU 上，等它下一次切入时由
 `vgic_restore` 套用——那个 pCPU 上此刻可能正跑着别的 VM 的 vCPU。定时器 PPI 到来时，
-handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉物理 PPI（物理 PPI 被别的 vCPU 的
-`ISENABLER0` 远程打开，或别帧写的屏蔽尚未套用时会这样），线保持拉高。
+handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉物理 PPI（别帧写的屏蔽尚未套用时会这样；
+2026-12-29 起 `ISENABLER0` 只替当前 vCPU 远程打开，写的那一刻它正被换下时还会有一次），线保持拉高。
 
 2026-12-28 补：屏蔽标志属于 guest，`vgic_restore` 和 handler 的已屏蔽分支只经 `vgic_vtimer_apply` 套用它，不写它。
-两边没有共同的锁，靠次序：使能方（可能在别的 pCPU）写标志、`dsb ish`、开物理 PPI；套用方关物理 PPI、
+两边没有共同的锁，靠次序：使能方（可能在别的 pCPU）写标志、`dsb ish`、目标是当前 vCPU 才开物理 PPI（2026-12-29 改）；套用方关物理 PPI、
 `dsb sy`、**再读一次标志**，已变成使能就重新打开。写标志的只有 guest 对使能寄存器的写和
 `vgic_init`（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P1）。
 
@@ -185,12 +185,17 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 - **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `vgic_kick` 的 `dmb ish`（2026-12-29 前是 `vgic_spi_notify` 的 `dsb ish`）与 `vgic_block` 开头的全屏障配对。
 - **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
 - **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。2026-12-28 补：LPI 也撤回（`spi_enabled` 对 LPI 读配置缓存）。INV / INVALL 之后让每个 vCPU flush，所以刚关掉的 LPI 回到待决集合（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F4）。Pending+Active 的副本不撤回。DISCARD、CLEAR 在每个 vCPU 的 `lpi_drop` 里置位，之后离开 LR 的副本丢掉，不回集合；再次列入时清位（同一 spec F6）。
-- **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒。2026-12-28 补：不必唤醒，是因为 WFI 和 CPU_SUSPEND 在写下 BLOCKED 之后重查待决集合，有未使能的待决中断就不睡；这次重查不能去掉（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
+- **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒（2026-12-29 补：使能 PPI 30 例外，CNTP 的截止时间在睡下时才装）。2026-12-28 补：不必唤醒，是因为 WFI 和 CPU_SUSPEND 在写下 BLOCKED 之后重查待决集合，有未使能的待决中断就不睡；这次重查不能去掉（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
   同日补（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）：重查是 `vgic_must_wake`，也看手工置位的 PPI 27。它未使能或 Active 时不算，否则 vCPU 会和邻居来回让；所以使能 PPI 27 是上面“不必唤醒”的例外，写 ISENABLER0 的一方要唤醒。没有当前 vCPU 时的 PMU 溢出，由 PPI 23 的处理函数唤醒绑定在本 pCPU 的 PMU vCPU。
 - **kick**：发送前 `dsb ishst`；接收方读 IAR 后 `dsb sy; isb`，因为一次应答可能合并了后到的 kick。
 - **置待决对换入**（2026-12-29 补，[kick-storm](../../superpowers/specs/2026-12-29-kick-storm.md)）：发送方置位，`dmb ish`，读 `cur_vcpu`；换入方写 `cur_vcpu`，`vgic_restore` 开头的全屏障，再看 `lr_clr` 和待决集合。至少一方看见对方：要么发 kick，要么换入时列入。所以目标不是当前 vCPU 时不 kick，别的 VM 的时间不被占用。
   判据是 `cur_vcpu`，不是 RUNNING：正在换入的可能已经 flush 过；停在空闲窗口的 BLOCKED_IO 可能不经 restore 就继续跑。
-  已知缺口：直通 SPI 的 `GICD_ICPENDR` / `ISPENDR`，和兄弟帧的 `GICR_ISENABLER0` 第 27 位，直接写物理 GIC，不经 `vgic_kick`，仍会打断那个 pCPU 上别的 VM（irq-steal（下一片，规格尚未合入） 处理）。
+- **物理使能对换入**（2026-12-29 补，[irq-steal](../../superpowers/specs/2026-12-29-irq-steal.md)）：guest 的动作让一个物理中断可能再来时，只有目标是那个 pCPU 的当前 vCPU 才打开物理使能，否则等它换入。次序与上一条相同：
+  - 直通 SPI（`ICPENDR` 丢掉 EL2 已接下的副本、改路由）：线已关着，`spi_rearm` 置 `vgicd.pt_held` 的位，`dmb ish`，再看 `cur_vcpu`；是当前就清位并打开，不是就留着并叫醒目标。`vgic_restore` 在全屏障之后由 `vgicd_spi_unhold` 打开路由到自己的线，只清自己打开的位。先看再置位，就可能两边都没看见，线从此关着。
+  - 打开线的一方同时写物理路由，写的就是它核对过的那个目标：`irouter` 在 `vgic_lock` 下写，物理路由随后才在 `pt_lock` 下写，兄弟停在两者之间时影子与物理不一致。目标在一次操作里只读一次。
+  - 位按 VM 记，写在 `pt_lock` 下，unbind 时清。扣住期间到的边沿或高电平留在物理分发器里待决，不丢。
+  - PPI 27：写兄弟帧的 `ISENABLER0` 时先写 `timer_ppi_masked`，`dsb ish`，再看；不是当前就什么都不再写，由换入时的 `vgic_vtimer_apply` 打开。
+  - 不能改为让 SPI 保持 Active、欠一次解除：HW 列表寄存器的 EOI 由硬件解除，EL2 拦不住。
 
 普通 IPI 也会进入 kick 分支；集合里没有新东西时 flush 不改任何 LR，不会重放已消费的中断。
 

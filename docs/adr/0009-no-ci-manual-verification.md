@@ -78,6 +78,8 @@
 > **2026-12-29:** `make test` 的 QEMU 目标增至 57 个（之前是 56 个）：加入 `test-qemu-kick`，一个 VM 的 vCPU 互发 SGI 不停，共用 pCPU 的另一个 VM 仍要拿到安静时 40% 以上的时间。一组里有安静窗口不足一半的 80% 时说明机器忙，换下一组，至多三组；都忙就以“environment”失败，不算通过。`make host-test` 没有新程序：`lifecycle_model_test` 多 4 个定向用例，`LIFE_CROSS=1` 走遍发送方与换入、WFI 的所有交错（默认 97 取 1），改动 `vgic_kick`、`vgic_restore` 或 `sched_loop` 时手动跑一次（[spec](../superpowers/specs/2026-12-29-kick-storm.md)）。
 >
 > **2026-12-29（续）:** `make test` 的非 QEMU 检查增至 5 项（之前是 4 项）：加入 `check-atomics`，反汇编两块 arm64 板的映像，rk3588 只许有 LSE 原子指令、且不许有 `ST<op>`（Cortex-A76 勘误 1791580），`qemu_virt` 只许有独占指令。它查的是指令，不是公平；公平只有 RK3588 能测。QEMU 目标仍是 57 个。`make host-test` 加 `spinlock_test` 和检查脚本自己的测试（[spec](../superpowers/specs/2026-12-29-el2-lock-fairness.md)）。
+>
+> **2026-12-29（再续）:** `test-qemu-kick` 加一段兄弟帧 `ISENABLER0` 第 27 位的风暴，按读 CNTVCT 的次数量，门限是安静时的 45%；SGI 两段的门限由 40% 改为 60%。第一组好就通过，两组坏才失败。超时 15 s。`lifecycle_model_test` 多 14 个定向用例（偷时间、扣住的直通线、迟到的 PPI 30），默认种子由 1–40 改为 1–38，运行仍在 2 s 以内。改动 `spi_rearm`、`vgicd_spi_unhold` 或 `vgic_vtimer_mask` 时先跑它和 `vgic_race_test`（[spec](../superpowers/specs/2026-12-29-irq-steal.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
