@@ -110,6 +110,8 @@ bool vm_arch_pmu_ok(void) { return true; }
 int vm_arch_tee(struct vm *m, bool on) { (void)m; (void)on; return VM_LC_OK; }
 bool vm_tee_client(const struct vm *m) { return vm_is_service(m) || m->config->tee; }
 void iommu_vm_release(struct vm *m) { (void)m; }
+bool iommu_vm_owns(const struct vm *m) { (void)m; return false; }
+void iommu_vm_ram_ro(const struct vm *m) { (void)m; }
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void vuart_reset(struct vm *m) { (void)m; }

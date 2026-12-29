@@ -91,7 +91,11 @@ struct vm;
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
  * MAP translates every source page with the caller's second-stage mapping.
  * EBUSY also: any op on the RAM window of a started OP-TEE client
- * (vm_tee_client), until it is reset, no longer a client, or destroyed.
+ * (vm_tee_client), until it is reset, no longer a client, or destroyed;
+ * MAP or PROTECT without W touching the RAM window of a VM that holds a
+ * device that can DMA (its DMA may write all of that RAM), until it is
+ * deassigned. OK also if the IOMMU could not follow a MAP or UNMAP: the
+ * op is done, and all DMA of the target's devices is blocked from then on.
  * EINVAL also: on a post-launched VM, any op -- MAP, UNMAP or PROTECT --
  * not wholly inside its RAM window or its declared PCI MMIO window; on
  * any VM, any op touching a memory BAR of a function passed through to
@@ -186,7 +190,8 @@ struct vm;
  * arch can (x86: decoding and bus mastering off). ENODEV: no such VM or
  * device (DEASSIGN: the target does not hold it); EPERM: the hypervisor's
  * own (console UART, interrupt controller, IOMMU, host and ISA bridges);
- * EBUSY: a VM holds it (by configuration or assignment), or no room;
+ * EBUSY: a VM holds it (by configuration or assignment), or no room, or it
+ * can DMA and the target was given read-only RAM since its create;
  * EINVAL: the target is the caller or not CREATED, or cannot take it (x86:
  * a DM-launched VM, no IOMMU, or a BAR that does not fit). */
 #define HC_MOD_DEV       5

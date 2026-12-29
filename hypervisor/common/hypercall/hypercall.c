@@ -376,7 +376,7 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
 /*
  * Service VM only (table role): change a user VM's Stage-2. The
  * target must be stopped between its vCPUs' accesses — paused — so the
- * table edit and the one-PE flush are race-free. `ro` only affects PROTECT.
+ * table edit and the one-PE flush are race-free.
  */
 static s64 mem_region_locked(struct vm *caller, struct vm *target,
                              const u64 a[5]);
@@ -421,6 +421,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
 {
     u64 op, ipa, pa, len;
     u32 prot;
+    bool ro;
     int rc;
 
     /* ADR-0038: a CREATED VM has never run, so its tables can be edited
@@ -472,16 +473,22 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
      * MSI-X pages in a BAR are unmapped, trapped on the MMIO bus. */
     if (pci_vdev_bar_hit(target, ipa, len))
         return HC_EINVAL;
+    /* A device of the target writes all of its RAM, so a page there that
+     * its vCPUs may only read -- maybe the caller's own or another VM's
+     * too -- and a device exclude each other. */
+    ro = op != HC_MEM_OP_UNMAP && (prot & VM_MEM_W) == 0U &&
+         overlaps(ipa, len, target->config->mem_base, target->config->mem_size);
+    if (ro && iommu_vm_owns(target))
+        return HC_EBUSY;
 
     if (op != HC_MEM_OP_MAP) {
         rc = vm_arch_mem_region(target, (u32)op, ipa, 0, len, prot);
         /* Before we return: the caller may hand the pages to someone else
-         * then, and a device of the target must not reach them any more.
-         * shortcut: PROTECT leaves the domain read/write -- DMA may write a
-         * page the vCPUs cannot, still the target's own; follow it when a
-         * device model write-protects guest RAM. */
+         * then, and a device of the target must not reach them any more. */
         if (rc == 0 && op == HC_MEM_OP_UNMAP)
             iommu_vm_unmap(target, ipa, len);
+        if (rc == 0 && ro)
+            iommu_vm_ram_ro(target);
         return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
     }
 
@@ -526,6 +533,8 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
                    (unsigned long)off);
         return rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL;
     }
+    if (ro)
+        iommu_vm_ram_ro(target);
     iommu_vm_map(target, ipa, len);     /* after: the whole range is mapped */
     return HC_OK;
 }

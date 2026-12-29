@@ -21,8 +21,8 @@ struct vm;
  * domain) -- and the arch's MSI window, then `dev` is attached. -1 with
  * nothing changed if there is no IOMMU (no bounce buffers: a DMA-capable
  * device is not passed through without one), `dev` is taken, `m` is
- * neither a static VM with RAM nor post-launched, the table is full, or
- * the arch fails.
+ * neither a static VM with RAM nor post-launched, `m` was given read-only
+ * RAM (iommu_vm_ram_ro), the table is full, or the arch fails.
  * The caller holds vm_lc_lock(m) and `m` is not EMPTY, or is inside its
  * vm_arch_create (lock order: lifecycle, then this table). */
 int  iommu_assign(struct vm *m, u32 dev);
@@ -44,6 +44,14 @@ void iommu_vm_release(struct vm *m);
  * `m`'s -- and a line says so. */
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len);
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len);
+/* A domain is read/write, so read-only pages in `m`'s RAM window and a
+ * device exclude each other. Both under vm_lc_lock(m): HC_VM_MEM_REGION
+ * makes no such page while `m` owns a device, blocked ones included, and
+ * reports one it made; from then on iommu_assign refuses `m`, until
+ * iommu_vm_release. Memory types are not mirrored: they belong to the
+ * CPU's mapping. */
+bool iommu_vm_owns(const struct vm *m);
+void iommu_vm_ram_ro(const struct vm *m);
 /* The arch saw a DMA its tables refused. Not from inside an iommu_arch_*
  * hook (they run under the table lock). */
 void iommu_fault(u32 dev, u64 addr, bool write);

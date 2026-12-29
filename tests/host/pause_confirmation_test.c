@@ -120,6 +120,8 @@ const struct vm_config vm_configs[NR_VMS];
 int vm_arch_create(struct vm *m) { (void)m; return -1; }
 int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
 void iommu_vm_release(struct vm *m) { (void)m; }
+bool iommu_vm_owns(const struct vm *m) { (void)m; return false; }
+void iommu_vm_ram_ro(const struct vm *m) { (void)m; }
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }

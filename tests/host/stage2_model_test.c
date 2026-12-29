@@ -17,10 +17,14 @@
  *   I6 after a call no TLB entry differs from the reference or points to a
  *      freed table, no STE is cached that is not the device's now, and the
  *      caller runs in its own VTTBR;
- *   I7 a device's domain is what the RAM window holds (dom_want: with two
- *      differences, as built today), and a device is blocked only when the
- *      SMMU's pool ran out;
- *   I8 every guest, device and EL2 access ends as the reference says.
+ *   I7 a device's domain is what the RAM window holds (dom_want: all of it
+ *      write-back), and a device is blocked only when the SMMU's pool ran
+ *      out;
+ *   I8 every guest, device and EL2 access ends as the reference says;
+ *   I9 a VM with a read-only page in its RAM window has no device: whichever
+ *      comes second, page or device, gets EBUSY. A blocked device counts,
+ *      and so does a page since taken back or made writable, until the VM
+ *      is destroyed.
  * Not modelled: weak memory order; execution (the TLB model has no X, I1
  * checks it in the tables); the static VMs' domains; BARs; FWB; 1 GB blocks;
  * VTCR_EL2, so a wrong PA size or start level is not seen here.
@@ -48,6 +52,8 @@ struct page { u64 pa; u32 at; };        /* pa 0: nothing there */
 static struct page ref[NR_VMS][NSLOT];
 static u32 held[NR_VMS][RAM0 / PG];     /* how often a VM has a page of VM0's RAM */
 static u64 mmio_len[NR_VMS];
+static bool ram_ro[NR_VMS];             /* had read-only RAM since its create */
+static bool was_ro[NR_VMS];             /* ... in a life before this one */
 static struct { u32 vm; bool blocked; } dev[2];
 
 static u64 seed, stepno;
@@ -56,7 +62,8 @@ static char doing[160];
 
 /* what the seeds together did, in memory they share */
 enum { C_MAP, C_UNMAP, C_PROTECT, C_BADOP, C_CREATE, C_DESTROY, C_ASSIGN, C_DEASSIGN, C_ACCESS, C_DMA,
-       C_LOOKUP, C_CLEAN, C_BLOCK, C_BIG, C_GAP_RO, C_GAP_TYPE, C_NR };
+       C_LOOKUP, C_CLEAN, C_BLOCK, C_BIG, C_RO_MAP, C_RO_PROTECT, C_RO_BLOCKED, C_RO_ASSIGN, C_RO_AGAIN,
+       C_GAP_TYPE, C_NR };
 enum { OK_, NOPAGE, BUSY, REFUSED, HOWS };
 static u64 (*cov)[HOWS];
 
@@ -85,18 +92,16 @@ static struct page want(u32 t, u64 ipa)
     return s < NSLOT ? ref[t][s] : (struct page){ 0, 0 };
 }
 
-/* What a device of VM t may reach at ipa. The RAM window only, as spec'd
- * (ADR-0043). Two known gaps, iommu.c mirrors addresses and no attributes:
- *   - a page given or protected read-only is read/write here, so a device can
- *     write a page its VM cannot;
- *   - a Device or Non-cacheable page is write-back here.
- * When the domain follows them, this returns want() without VM_MEM_X. */
+/* What a device of VM t may reach at ipa: the RAM window only (ADR-0043),
+ * read/write, so never a page its VM may only read (I9). A Device or
+ * Non-cacheable page is write-back here: a memory type is one of the CPU's
+ * mapping, the domain has none. */
 static struct page dom_want(u32 t, u64 ipa)
 {
     struct page p = ipa - WIN < NRAM * PG ? want(t, ipa) : (struct page){ 0, 0 };
 
-    if (p.pa == 0U)
-        return p;
+    if (p.pa == 0U || (p.at & VM_MEM_W) == 0U)
+        return (struct page){ 0, 0 };
     p.at = A_RW | VM_MEM_WB;
     return p;
 }
@@ -319,6 +324,11 @@ static void maybe_blocked(u32 t, u64 nopage)
         }
 }
 
+static bool owns(u32 t, bool usable)    /* a device, or one that is not blocked */
+{
+    return (dev[0].vm == t && !(usable && dev[0].blocked)) || (dev[1].vm == t && !(usable && dev[1].blocked));
+}
+
 static void region(u32 t)
 {
     static const char *const name[4] = { "map", "unmap", "protect", "op3" };
@@ -326,7 +336,7 @@ static void region(u32 t)
     u32 at = VM_MEM_R | (u32)rnd(4) << 1 | (u32)rnd(3) << VM_MEM_TYPE_SHIFT;
     u64 src = GPA0 + PG * (rnd(3) != 0U ? (s & 511U) + 512U * rnd(6) : rnd(4096)), ipa, len, a1;
     u64 nopage = n[N_ENOMEM];
-    bool inside, overlap = false;
+    bool inside, ro, excl, overlap = false;
     s64 ans = HC_OK, rc;
 
     switch (rnd(4)) {
@@ -395,6 +405,15 @@ static void region(u32 t)
             overlap = overlap || (ref[t][s + k].pa != 0U) == (op == 0U);
         ans = overlap ? HC_EINVAL : HC_OK;
     }
+    /* I9. The static VM has no device here; hypercall_test has that case. */
+    ro = (op == 0U || op == 2U) && (at & VM_MEM_W) == 0U && t != 1U &&
+         (ipa - WIN < NRAM * PG || WIN - ipa < len);
+    excl = ro && owns(t, false);
+    if (excl && ans == HC_OK) {
+        ans = HC_EBUSY;
+        cov[op == 0U ? C_RO_MAP : C_RO_PROTECT][REFUSED]++;
+        cov[C_RO_BLOCKED][REFUSED] += !owns(t, true);
+    }
     /* a device is never executable (vm_mem.h, s2_table.h) */
     if ((at & VM_MEM_TYPE_MASK) == VM_MEM_DEVICE)
         at &= ~VM_MEM_X;
@@ -409,6 +428,13 @@ static void region(u32 t)
     for (u32 k = 0; k < np && ans == HC_OK && op == 0U; k++)
         held[t][(src - GPA0) / PG + k]--;
 
+    if (excl) {
+        /* wrong in another way too: either refusal will do */
+        CHECK(rc == HC_EBUSY || (rc == HC_EINVAL && ans == HC_EINVAL),
+              "I9: read-only RAM for VM%u, which has a %sdevice: answer %lld", t,
+              owns(t, true) ? "" : "blocked ", rc);
+        return;
+    }
     if (rc == HC_EBUSY && ans != HC_EBUSY) {
         /* a MAP may run out before it reaches what is in its way */
         CHECK(n[N_ENOMEM] != nopage && (ans == HC_OK || (op == 0U && overlap)),
@@ -420,6 +446,7 @@ static void region(u32 t)
     cov[C_MAP + op][ans == HC_OK ? OK_ : ans == HC_EBUSY ? BUSY : REFUSED]++;
     if (rc != HC_OK || ans != HC_OK)
         return;
+    ram_ro[t] = ram_ro[t] || ro;
     for (u32 k = 0; k < np; k++)
         set(t, s + k, op == 0U ? (struct page){ PA0 + (src - GPA0) + k * PG, at } :
                       op == 1U ? (struct page){ 0, 0 } : (struct page){ ref[t][s + k].pa, at });
@@ -445,6 +472,8 @@ static void lifecycle(u32 t)
         for (u32 d = 0; d < 2U; d++)
             if (dev[d].vm == t)
                 dev[d].vm = 0;
+        was_ro[t] = was_ro[t] || ram_ro[t];
+        ram_ro[t] = false;
         cov[C_DESTROY][OK_]++;
     } else if (k == 1U || (k < 6U && lc == VM_LC_EMPTY)) {
         u64 len = PG * 512U * rnd(3);
@@ -474,12 +503,18 @@ static void lifecycle(u32 t)
     } else if (t != 1U && dev[i].vm == 0U) {
         (void)snprintf(doing, sizeof(doing), "VM%u, state %u: device %u assigned", t, lc, i);
         rc = call(HC_DEV_ASSIGN, t, SID + i, 0, 0, 0);
+        if (lc == VM_LC_CREATED && ram_ro[t]) {
+            CHECK(rc == HC_EBUSY, "I9: device %u for VM%u, which has read-only RAM: answer %lld", i, t, rc);
+            cov[C_RO_ASSIGN][REFUSED]++;
+            return;
+        }
         CHECK(rc == HC_OK ? lc == VM_LC_CREATED : lc != VM_LC_CREATED || n[N_ENOMEM] != nopage,
               "I2: assign: %lld, %llu allocations failed", rc, ULL(n[N_ENOMEM] - nopage));
         cov[C_ASSIGN][rc == HC_OK ? OK_ : lc == VM_LC_CREATED ? NOPAGE : REFUSED]++;
         if (rc == HC_OK) {
             dev[i].vm = t;
             dev[i].blocked = false;
+            cov[C_RO_AGAIN][OK_] += was_ro[t];
         }
     }
 }
@@ -517,10 +552,8 @@ static void guests(void)
 
         CHECK(rc == model, "I8: DMA of VM%u at 0x%llx: %d, reference %d", dev[i].vm, ULL(ipa), rc, model);
         cov[C_DMA][rc == DONE ? OK_ : REFUSED]++;
-        if (rc == DONE) {               /* the gaps of dom_want, reached */
-            cov[C_GAP_RO][OK_] += (want(dev[i].vm, ipa).at & VM_MEM_W) == 0U;
+        if (rc == DONE)                 /* dom_want's difference, reached */
             cov[C_GAP_TYPE][OK_] += (want(dev[i].vm, ipa).at & VM_MEM_TYPE_MASK) != VM_MEM_WB;
-        }
     }
 }
 
@@ -622,7 +655,10 @@ static bool reached(bool need)
         [C_ASSIGN] = { "assign", 0xB }, [C_DEASSIGN] = { "deassign", 1 },
         [C_ACCESS] = { "access", 0xD }, [C_DMA] = { "dma", 9 }, [C_LOOKUP] = { "lookup", 9 },
         [C_CLEAN] = { "clean", 1 }, [C_BLOCK] = { "device-blocked", 1 }, [C_BIG] = { "2mb-block", 1 },
-        [C_GAP_RO] = { "gap:dma-can-write-ro", 1 }, [C_GAP_TYPE] = { "gap:dma-wb-to-nc", 1 },
+        [C_RO_MAP] = { "ro-map-with-device", 8 }, [C_RO_PROTECT] = { "ro-protect-with-device", 8 },
+        [C_RO_BLOCKED] = { "ro-with-blocked-device", 8 }, [C_RO_ASSIGN] = { "assign-with-ro", 8 },
+        [C_RO_AGAIN] = { "assign-after-ro-vm", 1 },
+        [C_GAP_TYPE] = { "gap:dma-wb-to-nc", 1 },
     };
     bool ok = true;
 

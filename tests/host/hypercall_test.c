@@ -132,6 +132,16 @@ int vm_arch_destroy(struct vm *m)
     return destroy_rc;
 }
 void iommu_vm_release(struct vm *m) { (void)m; }
+/* read-only RAM and devices: which VM has a device, and what MEM_REGION
+ * recorded. */
+static const struct vm *iommu_owner, *ro_vm;
+static u32 n_ro;
+bool iommu_vm_owns(const struct vm *m) { return m == iommu_owner; }
+void iommu_vm_ram_ro(const struct vm *m)
+{
+    ro_vm = m;
+    n_ro++;
+}
 /* pt DMA: what MEM_REGION asked the IOMMU to follow, the last call. */
 static char iommu_call;         /* 'm', 'u'; 0 none */
 static u64 iommu_ipa, iommu_len;

@@ -20,6 +20,12 @@ static void fault_released(u32 dev);
 
 #define IOMMU_PAGE 0x1000ULL
 
+/* Under iommu_lock: the VM was given read-only RAM (iommu_vm_ram_ro).
+ * shortcut: kept until the VM is destroyed, even if the page goes or is
+ * writable again; ask the second stage when a device model does that and
+ * then assigns a device. */
+static bool ram_ro[NR_VMS];
+
 /* A device of `m` is attached: its domain exists and is kept in step. */
 static bool attached(const struct vm *m)
 {
@@ -111,7 +117,7 @@ int iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi)
         if (table[i].vm == NULL && slot < 0)
             slot = (int)i;
     }
-    if (slot < 0)
+    if (slot < 0 || ram_ro[m->id])
         goto out;
     fresh = !attached(m);
     /* Map before attach: the device never sees a half-built domain. */
@@ -150,6 +156,25 @@ static bool in_ram(const struct vm *m, u64 *gpa, u64 *end, u64 len)
     if (*end > hi)
         *end = hi;
     return cfg->load_order == VM_LOAD_POST_LAUNCHED && *gpa < *end;
+}
+
+bool iommu_vm_owns(const struct vm *m)
+{
+    bool any = false;
+
+    spin_lock(&iommu_lock);
+    for (u32 i = 0; i < IOMMU_DEV_MAX; i++) {
+        any = any || (table[i].vm == m);
+    }
+    spin_unlock(&iommu_lock);
+    return any;
+}
+
+void iommu_vm_ram_ro(const struct vm *m)
+{
+    spin_lock(&iommu_lock);
+    ram_ro[m->id] = true;
+    spin_unlock(&iommu_lock);
 }
 
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len)
@@ -212,6 +237,7 @@ void iommu_vm_release(struct vm *m)
     for (u32 i = 0; i < IOMMU_DEV_MAX; i++)
         if (table[i].vm == m)
             release_slot(i);
+    ram_ro[m->id] = false;              /* its second stage is gone too */
     spin_unlock(&iommu_lock);
 }
 
