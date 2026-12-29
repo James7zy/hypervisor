@@ -39,7 +39,7 @@
 | 函数 | 语义（与 ARM 相同的部分不重复） |
 |---|---|
 | `npt_attr_from_prot(prot)` | `VM_MEM_*` → 叶子属性位（RW、PWT/PCD、NX）；没有 R 或类型未知 → `NPT_ATTR_INVALID` |
-| `npt_map(pool, root, gpa, hpa, len, attr, *flush)` | 4 KB 对齐；能用 2 MB 就用 2 MB；路上有已映射的项 → EINVAL；**全有或全无**：失败时撤销本次的叶子并回收本次新建、仍为空的表 |
+| `npt_map(pool, root, gpa, hpa, len, attr, *flush)` | 4 KB 对齐；能用 2 MB 就用 2 MB；路上有已映射的项 → EINVAL；**全有或全无**：失败时撤销本次的叶子并回收本次新建、仍为空的表。2026-12-28 补：回收过已挂上的表就置 `*flush`，以前漏了（[参考映射测试](2026-12-28-stage2-model.md)的 D2） |
 | `npt_unmap(pool, root, gpa, len, *flush)` | 整段必须已映射；起止落在 2 MB 叶子中间就先拆分（池不够 → ENOMEM，翻译不变）；变空的 PT / PD / PDPT 还回池 |
 | `npt_protect(pool, root, gpa, len, attr, *flush)` | 同 unmap 的整段与拆分规则；只改属性位，输出地址不变 |
 | `npt_lookup(root, gpa, *hpa)` | 软件遍历，带页内偏移 |

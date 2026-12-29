@@ -72,6 +72,8 @@
 > **2026-12-28（八续）:** 门禁的清单不变，两条规则（[spec](../superpowers/specs/2026-12-28-wall-clock-scenarios.md)）：
 > - **场景内的多轮**：计时判据最多三轮，有一轮达到限值即可；正确性判据每轮都要成立。用到第二轮或第三轮（日志里的 `(round 2)`、`(round 3)`）要写进报告。现在只有 `test-linux` 的看门狗复位和 `test-x86-linux` 的 IPI 计数这样做。
 > - **门禁失败后的重跑**：先保存日志，先解释失败。只有拿得出外部原因的证据（不是推断），才可以重跑一次，两次的结果都要报告。拿不出，就按产品或测试的缺陷处理。
+>
+> **2026-12-28（十续）:** `make host-test` 加入 `s2_model_test`（arm64 Stage-2、FWB、NPT、EPT、VT-d、AMD-Vi 六种表对照同一份参考映射，ASan/UBSan）和 `stage2_model_test`（真实 hypercall、`stage2.c`、`iommu.c`、`smmuv3.c` 跑在 TLB 模型上；表在固定 PA 上，不带 `HOST_SAN`）。都是单线程、按种子可重放、没有 SKIP，合计约 1.5 s。参数 `S2MODEL_SEED`、`S2MODEL_SEEDS`、`S2MODEL_STEPS`，前者另有 `S2MODEL_FMT`。QEMU 门禁的清单不变（[spec](../superpowers/specs/2026-12-28-stage2-model.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

@@ -167,7 +167,7 @@ sequenceDiagram
   静态 VM 不变（配置的一段 RAM）。窗口里还没有 RAM 时 attach 一个空域（后端在 attach 时建表）。
 - **跟进**：`HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、hypercall 返回前，`iommu_vm_map` / `iommu_vm_unmap` 改域（有设备接着时）。
   UNMAP 在返回 Service VM 之前已从域里撤掉并失效，加上 destroy 在返回前 `iommu_vm_release`、HSM 返回后才放 pin（ADR-0038），
-  页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像（`shortcut:`，`hypercall.c`）。
+  页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像（`shortcut:`，`hypercall.c`）；MAP 的权限和类型也不跟，见文末 2026-12-28 的修订。
 - **新钩子** `iommu_arch_unmap(m, gpa, len)`：整页，失败 -1。范围端点落在块内时，AMD-Vi 不拆、返回 -1；SMMUv3 和 VT-d 会拆，整段都已映射时只有表页不够才返回 -1（2026-12-27 更正，原写“不拆块”，见[拆块 spec](../superpowers/specs/2026-12-28-stage2-live-split.md)）。`iommu_arch_map` 在设备已接上时由后端失效缓存。
 - **降级**：域的 map / unmap 失败时 VM 的设备全部 detach（挡住）、域清空、归属保留、打一行日志；MEM_REGION 本身照常成功
   （Stage-2 已变，挡住设备是安全的一边）。
@@ -218,3 +218,12 @@ sequenceDiagram
   - 每个能复位的功能每次开机多等约 100 ms，至多 1.8 s：静态的在启动时，运行期的在 `HC_DEV_ASSIGN` 里，关中断。
 - **没有做**：扫描读不到的功能（没记录的 PF 的 VF、头类型 2、x86 上没编号的桥后面的）。没有 FLR 也没有 AF FLR 的功能，首次交出时固件的环仍在，与上面“接受的风险”相同。
 - **代价**：没有 IOMMU 的 x86 机器上，固件的画面可能停住。
+
+## 2026-12-28 修订：AMD-Vi 撤页时归还空表；域只跟地址
+
+[spec](../superpowers/specs/2026-12-28-stage2-model.md)。随机操作对照参考映射，查出一处产品缺陷。
+
+- **缺陷**：`amdvi_pt_unmap` 只清叶子，空表留到拆除。同一处以后再 MAP 对齐的 2 MB 会被当作“已映射”而拒绝，于是走上文的降级：VM 的设备全部被挡住，而 hypercall 返回成功。隔离没有破。只有 Service VM 对带直通设备的 DM VM 先撤后映才走得到，仓库里的程序不这样做（读代码所得）。
+- **规则**：三个后端的 unmap 都把变空的表还给池。设备可能正在走表，所以先清父项再还页，页在再次分配之前保持为 0；失效（含缓存的目录项）在放开 `iommu_lock` 之前完成。
+- **不变**：AMD-Vi 仍不拆 2 MB 叶子，端点落在块内时照旧降级。
+- **写明的缺口**：域只跟地址。RAM 一律读写，VM 只读的页，它的设备能写。类型也不跟：SMMU 上一律 Normal WB，VT-d、AMD-Vi 的域不带类型，所以 VM 的 Device 或 Non-cacheable 页，设备不按那个类型访问。HSM 只发 RWX、WB，要直接发 hypercall 才走得到。

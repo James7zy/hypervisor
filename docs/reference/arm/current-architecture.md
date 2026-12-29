@@ -57,6 +57,7 @@
 > `--pt BDF` 在 assign 之后用 `SET_PTDEV_INTR` 绑 INTA（`guest_pt_intx`：QEMU virt 的 swizzle，host INTID = guest INTID，
 > `BOARD_PCIE_INTX_SPI`），实时 VM2 的 `pcie` 节点因此也有 `interrupt-map`（仍无 `msi-map`）。见
 > [DMA 与 INTx spec](../../superpowers/specs/2026-12-05-hv037c-pt-dma-intx-design.md)。
+> 2026-12-28 补：域只跟地址，RAM 一律读写、Normal WB；VM 只读的页，它的设备仍能写，VM 的 Device 或 Non-cacheable 页也按 WB 访问（[spec](../../superpowers/specs/2026-12-28-stage2-model.md) 已知缺口 1）。
 >
 > **HV-037/ARM 修订二（2026-12-05，Linux gate 与 `--rtvm --pt`）**：`make test-linux` 改用新 profile `linux_smmu`（`linux` +
 > `CONFIG_ARM_SMMUV3`，SMMU 表池减半以留在 EL2 的 2 MB 内；后改为两池拆分，见上一条），QEMU 加 `iommu=smmuv3,highmem-ecam=off` 与 `edu,addr=2`。Service VM 没有

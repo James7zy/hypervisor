@@ -26,7 +26,7 @@
 | 驱动怎么做 | 不看 `ECAP.C`，一律 `clflush`（`vtd.c:119`） | 不刷缓存，且 `amd_iommu.c:194`、`:202` 把 Coherent 清掉 | 整块 2 MB 在 EL2 映射为 Normal NC、Outer Shareable（`el2_mmu.c:193`），STE 的 S2IR0/S2OR0 与 CR1 也是 NC |
 | 新表页先于父表项 | **否**：`npt.c:80-86`（`child`）、`npt.c:208-217`（`split_at`）先改缓存，`vtd.c:427`、`:445` 才按地址升序刷整个池（模型） | 是：`amdvi_tbl.c:33-37`，清零在另一个编译单元里、没有 LTO，x86 按序写（模型） | 是：`s2_set`（`s2_table.c:79`）；L2 流表 `publish()` 后才写 L1（`smmuv3.c:320-321`）（代码，`stage2_race_test`） |
 | 超过 64 位的表项 | 上下文项：先写 hi，后写 lo（P），同一缓存行，设备原来是 P = 0（`vtd.c:477-480`）。IRTE 同理；改绑只写低 64 位；规范要求硬件一次读完整个 IRTE。没有问题 | DTE：规范说按两次 128 位或一次 256 位读。每半都是有效位所在的字最后写；detach 先写字 0。没有问题 | STE：abort 时写字 1–7，`dsb`，最后写字 0。见下 |
-| 表页何时能再用 | `inval_all` 等到完成；`unmap_all` 在 detach 之后。没有问题 | 同左，`COMPLETION_WAIT`。没有问题 | 同左，`CMD_SYNC`。没有问题 |
+| 表页何时能再用 | `inval_all` 等到完成；`unmap_all` 在 detach 之后。没有问题 | 同左，`COMPLETION_WAIT`。没有问题。2026-12-28 补：unmap 也归还空表了，页在同一把 `iommu_lock` 内、失效完成之后才会再分配（[参考映射测试](2026-12-28-stage2-model.md)的 D1） | 同左，`CMD_SYNC`。没有问题 |
 | 中途失败 | `npt_map` 撤回本次叶子和空表页，仍刷池并全局失效；`iommu.c` 再 `block_all`。次序缺陷相同 | 留下部分叶子，`block_all` 先 detach 再清空。没有问题 | `s2_map` 撤回并要求失效。没有问题 |
 
 **STE 的半新半旧（本片不改；2026-12-28 补：已修，见 [SMMUv3 的写入次序](2026-12-28-smmuv3-config-order.md)）**：Linux 在写字 0 之前多做一次 `CFGI_STE` + `SYNC`，因为硬件只保证 64 位原子。本驱动没有这一步，理论上一次跨越两次写的取 STE 可能读到旧的字 1–7。

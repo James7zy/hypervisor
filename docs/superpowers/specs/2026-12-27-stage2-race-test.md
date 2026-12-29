@@ -154,3 +154,4 @@
 3. **照抄的胶水**：`guest/vm.c` 不编入，`vm_arch_*` 和 vCPU load 的失效顺序是测试里的副本；原文件改了，测试不会知道。
 4. **不模拟的部分**：缓存内容、FWB、页池与 RAM 重叠的检查。OP-TEE 只覆盖翻译入口，中介层由 `optee_med_*` 覆盖。
 5. **SKIP**：没有 TSan 或 `setarch -R` 被拒时，和其他 TSan 测试一起跳过，D1、D2 就没有回归保护。
+   2026-12-28 补：D2 现在另有 `s2_model_test`、`stage2_model_test` 覆盖，不需要 TSan；D1 是写入次序，仍只靠本测试。TLB 模型已移到 `tests/host/stage2_hw_model.h`，与 `stage2_model_test` 共用（[参考映射测试](2026-12-28-stage2-model.md)）。
