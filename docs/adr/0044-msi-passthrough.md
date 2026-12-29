@@ -185,7 +185,8 @@ MSI Enable 0 → 1：`ptdev_msi_set`；成功则写物理地址 / 数据，再�
   vCPU；arm64：地址等于本 VM 的 `GITS_TRANSLATER`，且 VM 有 vITS），不能投就拒绝，向量保持物理屏蔽。注入时 `vm_arch_inject_msi`
   照常再查一次（guest 可能已经改了自己的 ITS 表），失败只计数。
 - 物理目标：重映射项指向**目的 vCPU 所在的 pCPU**（`vm_config.vcpu_pcpu[]`，静态）。目标不唯一（逻辑目标、广播）时取 vCPU0 的 pCPU，
-  软件投递时再按 guest 的消息仲裁。这样 guest 让设备发中断风暴，压的是它自己的 pCPU（ACRN `vcpumask2pcpumask` 同一思路）。
+  软件投递时再按 guest 的消息仲裁。~~这样 guest 让设备发中断风暴，压的是它自己的 pCPU~~（ACRN `vcpumask2pcpumask` 同一思路）。
+  2026-12-29 订正：几个 VM 共享一个 pCPU 时，压的是那一刻在上面运行的 VM。arm64 已限制，见「后果」；x86 没有。
 - **注入在中断上下文**：x86 的 `deliver_ipi` 已经被 INTx 路径在中断里调用；arm64 的 `vits_inject_msi` 拿 `its->lock`、经 `its_mem`
   读 guest 内存，要在 /ARM 里确认这两样在 EL2 的中断处理里可用（EL2 处理陷入时 IRQ 屏蔽，`its->lock` 不会被同一 pCPU 重入）。
 
@@ -309,8 +310,12 @@ x86 MSI 解码成 `vlapic_ipi`。每个新检查做一次变异（CLAUDE.md、ag
   `MOVI`，`MOVI` / `MAPC` / `MAPTI` 之后在 vITS 锁外经 `ptdev_msi_retarget` 重绑，物理 ITS 发 `MOVI` + `SYNC`。锁序加一条
   `ptdev_lock → vITS 锁`。x86 的“物理目标不随 guest 亲和性移动”不变。见
   [/ARM-b spec](../superpowers/specs/2026-12-06-hv061-arm-b-lpi-target.md)。
-- **MSI 不受 `HC_VM_IRQ_THROTTLE` 节流**（HV-036 只管线）。中断风暴打在目的 vCPU 自己的 pCPU 上；共享 pCPU 的板子上要把节流扩到 MSI
-  （窗口内置物理屏蔽），作为后续缺口记在父票。
+- **MSI 不受 `HC_VM_IRQ_THROTTLE` 节流**（HV-036 只管线）。~~中断风暴打在目的 vCPU 自己的 pCPU 上；共享 pCPU 的板子上要把节流扩到 MSI
+  （窗口内置物理屏蔽），作为后续缺口记在父票。~~
+  **修订（2026-12-29）**：arm64 不按速率节流，按换入限制：LPI 到达时别的 VM 正在该 pCPU 上，就投递这一个、唤醒目标，
+  然后在 LPI 配置表里把目标 VM 去往这个 pCPU 的槽全部关掉，换入时再打开；期间的 MSI 在 Redistributor 里保持待决，不丢。两次换入之间，一个 VM 的全部槽合起来至多两个算在别的 VM 头上。
+  风暴在目标自己的时间片里仍不受限。x86 没有这个限制，仍是缺口。见
+  [spec](../superpowers/specs/2026-12-29-device-interrupt-storm.md)。
 - 不做：posted interrupt（VT-d PI、AMD AVIC / GA 模式 IRTE）、GICv4 直接注入、x2APIC（IRTE 目标 > 255）、多消息 MSI、SR-IOV、
   桥后设备的别名（SVT = 10 / 总线范围校验）。
 - 真机：QEMU 上 CFI、IRTE / ITS 缓存失效、ITS 错误上报都验证不到；RK3588 的 GICv3 ITS 与 SMMU 的 `msi-map` 要在真机直通前单独核对。

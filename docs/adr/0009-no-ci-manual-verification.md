@@ -81,6 +81,8 @@
 >
 > **2026-12-29（再续）:** `test-qemu-kick` 加一段兄弟帧 `ISENABLER0` 第 27 位的风暴，按读 CNTVCT 的次数量，门限是安静时的 45%；SGI 两段的门限由 40% 改为 60%。第一组好就通过，两组坏才失败。超时 15 s。`lifecycle_model_test` 多 14 个定向用例（偷时间、扣住的直通线、迟到的 PPI 30），默认种子由 1–40 改为 1–38，运行仍在 2 s 以内。改动 `spi_rearm`、`vgicd_spi_unhold` 或 `vgic_vtimer_mask` 时先跑它和 `vgic_race_test`（[spec](../superpowers/specs/2026-12-29-irq-steal.md)）。
 
+> **2026-12-29（三续）:** `make test` 的 QEMU 目标增至 58 个（之前是 57 个）：加入 `test-qemu-msi-storm`，直通的 edu 不停发 MSI，共用 pCPU 的另一个 VM 要拿到安静时的 80%；目标 VM 睡着时不低于 400 ‰；200 个单次 MSI 不丢。`lifecycle_model_test` 链接真正的物理 ITS 驱动，多 39 个定向用例，默认种子由 1–38 改为 1–32，运行仍在 2 s 以内。改动 `gic_its.c`、`vm_arch_msi_settle` 或 `ptdev_msi_*` 时先跑它（[spec](../superpowers/specs/2026-12-29-device-interrupt-storm.md)）。
+
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
 guest, and there is no host runtime to link a test framework against. Standing up

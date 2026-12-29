@@ -196,6 +196,8 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
   - 位按 VM 记，写在 `pt_lock` 下，unbind 时清。扣住期间到的边沿或高电平留在物理分发器里待决，不丢。
   - PPI 27：写兄弟帧的 `ISENABLER0` 时先写 `timer_ppi_masked`，`dsb ish`，再看；不是当前就什么都不再写，由换入时的 `vgic_vtimer_apply` 打开。
   - 不能改为让 SPI 保持 Active、欠一次解除：HW 列表寄存器的 EOI 由硬件解除，EL2 拦不住。
+  - 直通功能的 MSI（LPI，2026-12-29 补，[MSI 风暴](../../superpowers/specs/2026-12-29-device-interrupt-storm.md)）：`vm_arch_msi_settle` 置 `vm_arch.msi_held` 的位，`dmb ish`，再看槽的 pCPU 的 `cur_vcpu`；
+    是本 VM 就清位并打开，不是就关掉并叫醒目标；LPI 到在别的 VM 的时间里时，看的是本 VM 去往这个 pCPU 的全部槽。换入次序是写 `cur_vcpu` → `vgic_restore`（全屏障在开头）→ 看 `msi_held`，非 0 才取 `ptdev_lock` 去打开。看的是 VM 而不是 vCPU：同一 VM 的另一个 vCPU 在那里，花的是它自己的时间。
 
 普通 IPI 也会进入 kick 分支；集合里没有新东西时 flush 不改任何 LR，不会重放已消费的中断。
 

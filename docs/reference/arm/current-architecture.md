@@ -35,8 +35,14 @@
 > **MSI 直通/ARM-b 修订（2026-12-06）**：目标 pCPU 是 guest 的 vITS 把 (BDF, guest 的 EventID) 翻译到的 vCPU 所在 pCPU
 > （`vits_msi_vcpu`，翻译不出取 vCPU0），LPI 在那里到达，`vits_inject_msi` 本地注入、不 kick。vITS 补上 `MOVI`（待投递位随之挪）；
 > `MOVI` / `MAPC` / `MAPTI` 之后 `vits_mmio` 在 vITS 锁外调 `ptdev_msi_retarget`，对本 VM 每个 MSI 槽用原消息重调 `vm_arch_msi_bind`，
-> `gic_its_map` 对在用的槽发 `MOVI` + `SYNC`（旧 RDbase）。锁序 `ptdev_lock → vITS 锁 → 物理 ITS 锁`（2026-12-27 补：MSI 现在在 vITS 锁内置待决，和 INT 一样；flush、kick、唤醒在放锁之后，见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)）。见
+> ~~`gic_its_map` 对在用的槽发 `MOVI` + `SYNC`（旧 RDbase）~~（2026-12-29 改，见下条）。锁序 `ptdev_lock → vITS 锁 → 物理 ITS 锁`（2026-12-27 补：MSI 现在在 vITS 锁内置待决，和 INT 一样；flush、kick、唤醒在放锁之后，见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)）。见
 > [spec](../../superpowers/specs/2026-12-06-hv061-arm-b-lpi-target.md)。
+>
+> **MSI 风暴（2026-12-29，[spec](../../superpowers/specs/2026-12-29-device-interrupt-storm.md)）**：目标 VM 换下后，它的 LPI 至多再占别的 VM 一两次，然后关到换入。
+> 别的 VM 在运行时收下第一个、注入、唤醒目标，再在 LPI 配置表里把目标 VM 去往这个 pCPU 的槽（`vm_arch.msi_slots` 里挑）全部关掉，`vm_arch.msi_held` 记下，换入时打开；`cur_vcpu` 为空时只关收到的那个。新绑定或搬动的槽先关着，看过新 pCPU 才决定。
+> 命令不再逐条等，也不逐条写 `CWRITER`：`its_send` 不等待时只写进队列，由这一步的 `SYNC` 一次发布。`gic_its_enable`、`gic_its_map`（搬动）只排队或记账，`gic_its_sync` 按「全部关闭 → 全部 `MOVI` → 全部 `INV`」分步，每步对每个相关 Redistributor 等一个 `SYNC`；
+> 之后打开再等一次。所以搬 64 个槽每个 Redistributor 至多 4 个 `SYNC`，换入打开 64 个槽只有 1 个。
+> 锁序不变（`ptdev_lock` → vITS 锁 → 物理 ITS 锁），但中断处理和换入现在也会走 `ptdev_lock` → 物理 ITS 锁；唤醒在放开 `ptdev_lock` 之后（guest 写 MSI / MSI-X 寄存器绑定向量时仍拿着 vPCI 的 `vdev_lock`，`spinlock.h` 列为例外）。
 >
 > **MSI 直通/通用 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`pci_scan` 记下 MSI / MSI-X capability；
 > `pci_vdev` 的 MSI 控制 / 地址 / 数据与 MSI-X 控制字、表项改为 guest 自己的影子（Multiple Message Capable 读 0，Table Size 最多 32），
