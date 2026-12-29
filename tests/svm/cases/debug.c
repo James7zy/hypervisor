@@ -14,8 +14,9 @@
  *          watchpoint on wvar fires.
  *   vCPU0: its breakpoint fires again after the switches; vCPU1's
  *          watchpoint does not; locking the OS lock holds the breakpoint
- *          back, unlocking lets it fire; one software step, and one over
- *          an instruction EL2 emulates (its step lands right after it).
+ *          back, unlocking lets it fire; linked to a context ID, it fires
+ *          for that one only; one software step, and one over an instruction
+ *          EL2 emulates (its step lands right after it).
  *
  * Exceptions come to this case's own vector table: the handler counts them
  * per vCPU (MPIDR Aff0), keeps the EC and ELR, and clears MDSCR_EL1.KDE and
@@ -26,6 +27,9 @@
 #define PSCI_CPU_ON_64 0xC4000003UL
 #define MDSCR_ON   0xA000UL             /* MDE | KDE */
 #define BCR_EL1    0x1E3UL              /* E, PMC = EL1, BAS = 0b1111 */
+#define BCR_LINKED (1UL << 20)          /* BT[0]: the pair in LBN must match too */
+#define BCR_CTXIDR (2UL << 20)          /* BT = 0b001x: compare CONTEXTIDR_EL1 */
+#define CTX_ID     0x1237UL             /* bits [1:0] set: they count in a context ID */
 #define WCR_STORE  0x1FF3UL             /* E, PAC = EL1, LSC = store, BAS = 8 bytes */
 #define EC_BKPT    0x31UL               /* from the current EL */
 #define EC_STEP    0x33UL
@@ -131,6 +135,36 @@ static unsigned long step_trapped(void)
     return at;
 }
 
+static void contextidr(unsigned long v)
+{
+    __asm__ volatile("msr contextidr_el1, %0\n\tisb" :: "r"(v));
+}
+
+/* Breakpoint 0, on target(), linked to 5: of cortex-a72's six the last two
+ * compare contexts. Leaves 5 off and 0 linked. */
+static void linked(void)
+{
+    unsigned long dfr0, hits = dbg_hits[0];
+
+    __asm__ volatile("mrs %0, id_aa64dfr0_el1" : "=r"(dfr0));
+    __asm__ volatile("msr dbgbvr5_el1, %0\n\tmsr dbgbcr5_el1, %1\n\tmsr dbgbcr0_el1, %2\n\tisb"
+                     :: "r"(CTX_ID), "r"(BCR_EL1 | BCR_CTXIDR | BCR_LINKED),
+                        "r"(BCR_EL1 | BCR_LINKED | (5UL << 16)));
+    mdscr(MDSCR_ON);
+    contextidr(CTX_ID & ~3UL);
+    target();
+    contextidr(CTX_ID ^ 1UL);
+    target();
+    check(((dfr0 >> 12) & 0xFUL) == 5UL && ((dfr0 >> 28) & 0xFUL) == 1UL &&
+          dbg_hits[0] == hits, "DEBUG: v0 linked breakpoint: not for another context ID\n");
+    contextidr(CTX_ID);
+    target();
+    check(dbg_hits[0] == hits + 1UL && dbg_ec[0] == EC_BKPT &&
+          dbg_elr[0] == (unsigned long)target, "DEBUG: v0 linked breakpoint: for its context ID\n");
+    __asm__ volatile("msr dbgbcr5_el1, xzr\n\tmsr dbgbvr5_el1, xzr");
+    contextidr(0);
+}
+
 static void vcpu1_main(void) __attribute__((used));
 static void vcpu1_main(void)
 {
@@ -192,6 +226,7 @@ void SVM_ENTRY _start(void)
     oslar(0);
     target();
     check(dbg_hits[0] == 3UL, "DEBUG: unlocked, the breakpoint fires again\n");
+    linked();
 
     /* SS set with debug masked: with PSTATE.D and SS clear it would be
      * active-pending and step at once (as Linux, which sets it masked). */
@@ -200,7 +235,7 @@ void SVM_ENTRY _start(void)
     {
         unsigned long at = step_once();
 
-        check(dbg_hits[0] == 4UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
+        check(dbg_hits[0] == 5UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
               "DEBUG: v0 single step: one instruction\n");
     }
     __asm__ volatile("msr daifset, #8\n\tisb");
@@ -208,7 +243,7 @@ void SVM_ENTRY _start(void)
     {
         unsigned long at = step_trapped();
 
-        check(dbg_hits[0] == 5UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
+        check(dbg_hits[0] == 6UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
               "DEBUG: v0 single step over an emulated instruction: one instruction\n");
     }
     svm_done(0);

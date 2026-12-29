@@ -13,6 +13,8 @@ DEBUG: v0 breakpoint survives the switches
 DEBUG: vCPU1's watchpoint does not reach vCPU0
 DEBUG: OS lock holds the breakpoint back
 DEBUG: unlocked, the breakpoint fires again
+DEBUG: v0 linked breakpoint: not for another context ID
+DEBUG: v0 linked breakpoint: for its context ID
 DEBUG: v0 single step: one instruction
 DEBUG: v0 single step over an emulated instruction: one instruction
 SVM HVC: done (x1=0x0)

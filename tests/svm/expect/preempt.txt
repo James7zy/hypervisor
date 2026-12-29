@@ -7,4 +7,5 @@ PREEMPT: vCPU0's vtimer ticks while vCPU1 sleeps on one held by its Group 1
 PREEMPT: vCPU1's vtimer ticks once its Group 1 is on
 PREEMPT: vCPU0's vtimer ticks after vCPU1 went OFF with one held
 PREEMPT: vCPU1's vtimer ticks after the CPU_ON
+PREEMPT: vCPU0's physical timer ends its WFI beside a busy vCPU1
 SVM HVC: done (x1=0x0)

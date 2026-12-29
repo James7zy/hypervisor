@@ -46,6 +46,11 @@
  * is switched out and back and goes CPU_OFF: vCPU0's keeps ticking, and
  * vCPU1's works after a CPU_ON.
  *
+ * And the physical timer: vCPU0, its CNTV off and IRQs masked, waits for
+ * CNTP with WFI while vCPU1 spins. PPI 30 is enabled, so the timer ends the
+ * WFI on real hardware, although nothing delivers that PPI here. A vCPU0
+ * that sleeps on is reported by vCPU1, a second after the deadline.
+ *
  * Run: make test-qemu-preempt   (in the `test` aggregate since slice D)
  */
 #include "../svm_lib.h"
@@ -61,6 +66,8 @@
 #define CANARY(i) ((unsigned long)0xD11E0000UL + (i))
 
 #define VTIMER_INTID 27U
+#define PTIMER_INTID 30U
+#define PT_WFIS      10UL   /* 20 ms asleep: a spinning wait makes far more */
 #define V_TICKS      30     /* wanted within two seconds: 1 ms period */
 #define SGI_SAVED    3U
 
@@ -88,12 +95,22 @@ static volatile int v1_open;           /* on */
 static volatile int v0_go_off;         /* vCPU1: once more, then CPU_OFF */
 static volatile int v1_held_off;       /* as v1_held */
 static volatile int v1_boots;
+static volatile unsigned long pt_due;  /* vCPU0 waits for this CNTPCT; 0: no */
+static volatile unsigned long v1_spun; /* vCPU1's last loop */
 
 static unsigned long vct(void)
 {
     unsigned long t;
 
     __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+
+static unsigned long pct(void)
+{
+    unsigned long t;
+
+    __asm__ volatile("isb\n\tmrs %0, CNTPCT_EL0" : "=r"(t));
     return t;
 }
 
@@ -181,8 +198,15 @@ static void v1_main(void)
         g_periodic[1] = 1;
         __asm__ volatile("msr daifclr, #2\n\tisb");
         arm_1ms();
-        for (;;)
-            __asm__ volatile("yield");
+        for (;;) {
+            unsigned long due = pt_due;
+
+            v1_spun++;
+            if (due != 0UL && pct() > due + cntfrq()) {
+                svm_puts("PREEMPT: FAIL: vCPU0 sleeps on in WFI, its physical timer due a second ago\n");
+                svm_done(1);
+            }
+        }
     }
     __asm__ volatile("msr daifclr, #2");
     for (unsigned long i = 0; i < V1_SPINS; i++)
@@ -305,6 +329,36 @@ static void held_neighbour(void)
         svm_puts("PREEMPT: FAIL: vCPU1 has no vtimer after the CPU_ON\n");
 }
 
+/* vCPU0: WFI until its physical timer is due, vCPU1 spinning beside it */
+static void ptimer_wfi(void)
+{
+    volatile unsigned int *rd0 = (volatile unsigned int *)(0x080A0000UL + 0x10000UL);
+    unsigned long wfis = 0, ctl, now;
+
+    g_periodic[0] = 0;
+    __asm__ volatile("msr CNTV_CTL_EL0, xzr\n\tisb");
+    wait_ms(2UL);                       /* takes what was left over */
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    rd0[0x80U / 4U] |= 1U << PTIMER_INTID;            /* IGROUPR0 */
+    rd0[0x100U / 4U] = 1U << PTIMER_INTID;            /* ISENABLER0 */
+
+    unsigned long spun = v1_spun, due = pct() + cntfrq() / 50UL;    /* 20 ms */
+    __asm__ volatile("msr CNTP_CVAL_EL0, %0\n\tmsr CNTP_CTL_EL0, %1\n\tisb"
+                     :: "r"(due), "r"(1UL));
+    pt_due = due;
+    do {
+        __asm__ volatile("wfi\n\tisb\n\tmrs %0, CNTP_CTL_EL0" : "=r"(ctl));
+        wfis++;
+    } while ((ctl & 4UL) == 0UL);
+    now = pct();
+    pt_due = 0;
+    __asm__ volatile("msr CNTP_CTL_EL0, xzr\n\tisb");
+    if (now >= due && wfis <= PT_WFIS && v1_spun != spun)
+        svm_puts("PREEMPT: vCPU0's physical timer ends its WFI beside a busy vCPU1\n");
+    else
+        svm_puts("PREEMPT: FAIL: vCPU0's WFI for its physical timer did not sleep until it\n");
+}
+
 void SVM_ENTRY _start(void)
 {
     /* Register-asm locals: the compiler tracks them, so it cannot allocate
@@ -401,5 +455,6 @@ void SVM_ENTRY _start(void)
     if (v1_masked && v1_pended && g_t0 == before + 1)
         svm_puts("PREEMPT: a vtimer vCPU1 took with its interface off leaves vCPU0's working\n");
     held_neighbour();
+    ptimer_wfi();
     svm_done(0);
 }
