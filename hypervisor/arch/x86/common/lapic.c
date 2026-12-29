@@ -197,9 +197,10 @@ void lapic_timer_selftest(void)
     u64 before = x86_ticks[0];
 
     lapic_timer_oneshot_ms(1);
-    __asm__ volatile("sti" ::: "memory");
-    for (u32 i = 0; i < 1000U && x86_ticks[0] == before; i++)
+    for (u32 i = 0; i < 1000U && x86_ticks[0] == before; i++) {
+        __asm__ volatile("sti" ::: "memory");           /* each interrupt closes IF */
         x86_udelay(100);
+    }
     __asm__ volatile("cli" ::: "memory");
     printk(x86_ticks[0] != before ? "x86: LAPIC timer self-test ok\n"
                                   : "x86: LAPIC timer self-test FAILED\n");

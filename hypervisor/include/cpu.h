@@ -31,8 +31,9 @@ s64 cpu_arch_power_on(u32 pcpu);
  * the IRQ inside the wait (STI's shadow keeps it from landing before HLT). */
 void cpu_arch_idle(void);
 /* Open and synchronize pending IRQ recognition, then close the idle window.
- * ARM takes one interrupt at most in between (el2_irq_entry returns masked);
- * another pending one ends the next cpu_arch_idle at once.
+ * One interrupt at most is taken in between (arm64's el2_irq_entry and x86's
+ * x86_exception return masked); another pending one ends the next
+ * cpu_arch_idle at once.
  * Callers must hold NO locks and retain idle_window until IRQ is masked again. */
 void cpu_arch_irq_enable(void);
 void cpu_arch_irq_disable(void);

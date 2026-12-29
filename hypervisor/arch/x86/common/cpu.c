@@ -158,6 +158,7 @@ void x86_exception(struct x86_frame *f)
 
     if (f->vector >= 32U) {
         x86_irq((u32)f->vector);
+        f->rflags &= ~RFLAGS_IF;            /* one interrupt a window, as arm64 */
         return;
     }
 #ifdef CONFIG_X86_WX_TEST
