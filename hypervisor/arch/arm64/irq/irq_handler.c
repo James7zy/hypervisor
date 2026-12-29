@@ -77,6 +77,12 @@ void el2_irq_handler(void)
         /* Clears other vCPUs asked of cv's live list, before any unwind
          * below can re-enter cv without a restore. */
         vgic_lr_clear_asked(cv);
+        /* Fill cv's LRs from its pending SGIs and SPIs, before any unwind
+         * too: a remote publisher only set a pending bit and kicked this
+         * pCPU, which alone writes its live LRs, and the kick is spent now.
+         * A kick for a queued sibling, or plain IPI traffic, finds nothing
+         * new -- its resume flushes. */
+        vgic_flush(cv);
 
         /* a vCPU was queued here while cv's wfi went untrapped:
          * trap it again, so cv's next wfi yields now, not at the quantum's
@@ -95,13 +101,6 @@ void el2_irq_handler(void)
             sched_preempt_request();
             hv_restore();
         }
-
-        /* Fill the current vCPU's LRs from its pending SGIs and SPIs: a
-         * remote publisher only set a pending bit and kicked this pCPU,
-         * which alone writes its live LRs. A kick for a queued
-         * sibling, or plain IPI traffic, finds nothing new -- its resume
-         * flushes. */
-        vgic_flush(cv);
     } else if (intid == BOARD_VTIMER_IRQ && current_vcpu() == NULL) {
         /* the timer of a vCPU let go at a pause, still live: left Active so
          * the level line cannot storm; the next vgic_restore writes the
