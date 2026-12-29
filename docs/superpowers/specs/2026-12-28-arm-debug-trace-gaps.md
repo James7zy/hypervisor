@@ -157,7 +157,7 @@ M4、M5 由契约和 ID 模型同时报。`TRFCR_EL1` 那一行改变了随机�
 
 ## 不做与已知缺口
 
-- 不改 `tests/svm/cases/debug.c`（别的切片在用）。上下文断点真正命中没有端到端测试：QEMU 只实现链接的一种（BT=3，R）。若要补，应在 `debug.c` 加一段：地址断点链接到 5 号断点，`CONTEXTIDR_EL1` 低两位非 0。值到硬件的路径与地址断点相同，`debug` 场景已覆盖，所以不作为本片条件。
+- 不改 `tests/svm/cases/debug.c`（别的切片在用）。上下文断点真正命中没有端到端测试：QEMU 只实现链接的一种（BT=3，R）。若要补，应在 `debug.c` 加一段：地址断点链接到 5 号断点，`CONTEXTIDR_EL1` 低两位非 0。值到硬件的路径与地址断点相同，`debug` 场景已覆盖，所以不作为本片条件。 **2026-12-29 已补**链接的一种（[arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md) 第 4 节）；不链接的仍没有。
 - 第 1 项没有真机或 QEMU 证据：QEMU 11.1.4 启动时把 PMSVer、TraceFilt 清 0。第一次支持有这两个特性的核（如 Neoverse N1、V1、N2）时，跑一次：guest 读 `PMSCR_EL1`、`TRFCR_EL1` 得 UNDEF。
 - `vcpu_mdcr` 本身没有 host 测试，见 A7。
-- **`inject_undef` 不认识 FEAT_IDST**（审查发现 3，`A/vmexit/vmexit.c:403`）：它总给 EC 0；有 IDST 的 CPU 上，ID 空间的读应当给 EC 0x18 和该指令的 ISS。今天走不到：op1=0 的读全部模拟；op1=1、3 的不陷入，因为 `HCR_EL2` 的 TID1、TID2、TID5 都是 0（R）。**重新看的条件**：打开 TID1、TID2 或 TID5，并让其中某个寄存器 UNDEF。那时 `gfuzz` 在 `-cpu max` 上会报错。
+- **`inject_undef` 不认识 FEAT_IDST**（审查发现 3，`A/vmexit/vmexit.c:403`）：它总给 EC 0；有 IDST 的 CPU 上，ID 空间的读应当给 EC 0x18 和该指令的 ISS。今天走不到：op1=0 的读全部模拟；op1=1、3 的不陷入，因为 `HCR_EL2` 的 TID1、TID2、TID5 都是 0（R）。**重新看的条件**：打开 TID1、TID2 或 TID5，并让其中某个寄存器 UNDEF。那时 `gfuzz` 在 `-cpu max` 上会报错。 2026-12-29 复查：结论不变，条件加上 TID4（[arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md) 第 2 节）。

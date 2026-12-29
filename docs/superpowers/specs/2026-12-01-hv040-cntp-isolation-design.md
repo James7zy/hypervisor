@@ -58,6 +58,7 @@ sequenceDiagram
   QEMU 成立；RK3588 若固件留着使能，到期未屏蔽的 CNTP 会在该 pCPU 上形成中断风暴。
   记为已知缺口，随 XL-007（RK3588 bring-up，H-175）核实。
 - CNTP 不作为唤醒源：在 WFI 里等 CNTP 中断的 guest 不会被唤醒（同 PPI 30 不转发）。
+  2026-12-29 订正：PPI 30 已使能时，CNTP 到期会结束 WFI 和 CPU_SUSPEND；中断本身仍不转发（[arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md)）。
 
 ## 验收
 

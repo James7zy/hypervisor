@@ -45,7 +45,7 @@
   - debug.c:177 在没有 GIC、也没有定时器的情况下执行 WFI。
   - ctxsw.c:265 在自己的 CNTV 已经关掉之后执行 WFI，等的是兄弟 vCPU 的定时器。另外，它的 GPR 轮转阶段（:228-240）既不用 vGIC 也不设 CNTV，同样只靠 WFI 轮流（scope.md）。
   - 原型 B（只看 VENG1）仍然救不了 ctxsw。
-- **唤醒源都齐全**：表格见 scope.md。vtimer 被切走后由 `vtimer_wake_arm` 唤醒，CNTHP 用的是绝对截止时间。CNTP 没有覆盖，Linux 不用它。
+- **唤醒源都齐全**：表格见 scope.md。vtimer 被切走后由 `vtimer_wake_arm` 唤醒，CNTHP 用的是绝对截止时间。CNTP 没有覆盖，Linux 不用它（2026-12-29：已加入，要 PPI 30 已使能，见 [arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md)）。
 - **develop 不需要强制也会来回切换**：每个 vCPU 约 6500 次 WFX/s，四个 vCPU 都是这样。不强制时是 6455/6484/6454/6484（develop-nobusy-probe.log），强制后是 6551/6577/6551/6577。
 
 **决定：原型 C**
@@ -58,7 +58,7 @@
 - 用 `ponytail:` 注释写明上限：一个 vCPU 的定时器停了（NOHZ 下 ENABLE=0），或者 guest 只靠 SPI/SGI 唤醒（定时器关着、VENG1=1），这种 vCPU 仍然会 yield，两个都这样时还会来回切换。只有能证明它确实没有唤醒源时，才能把它改成 block。
 - **测试**：wfx helper 移到 run_linux_xvm_test.py，x86 和 arm64 共用。arm64 gate 在两个 VM 都到 shell 之后断言 WFX 小于 500/s。
 - **证据**：develop 6551/6577 次/s，FAIL；原型 C 为 0/0/0/0，PASS，`make -k test` 58/58 通过；x86 svm 在 helper 移动之后仍然 PASS。
-- **已知缺口**：CNTP 不在唤醒源里；~~RK3588 上没有验证~~（已在板上验证，见下一节）。
+- **已知缺口**：CNTP 不在唤醒源里（2026-12-29：已加入，要 PPI 30 已使能，见 [arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md)）；~~RK3588 上没有验证~~（已在板上验证，见下一节）。
 
 ## 关卡② 结果（门禁跑在 feat 1dd04642、test 455d616f；之后只改了注释并 rebase）
 
@@ -91,5 +91,5 @@
 - **OP-TEE 首轮失败是仓库外脚本的问题**：目录调整后 optee-run.sh 里有两个旧路径（check_svm_output.sh、hsm_test.c），xtest2 首轮还用错了固件 flash.bin。修好后重跑全部通过。
   - 首轮的结果：tee、tee_clients rc=2，dm_tee rc=1。xtest2 返回 rc=0，但其实有 4 个子测试失败（regression_1006/1008.2/1016 报 `TEEC_ERROR_OUT_OF_MEMORY`），这是 flash.bin 的已知限制，基线固件是 flash-g2.bin。
   - 首轮的日志另存为 `optee-*.stale-path.log` 和 `optee-xtest2.flash-bin.log`。
-- **已知缺口**：CNTP 不在唤醒源里；`ponytail:` 注释写明的 yield 残余；optee-run.sh 对 xtest2 总是返回 0，失败只能看日志。
+- **已知缺口**：CNTP 不在唤醒源里（2026-12-29：已加入，同上）；`ponytail:` 注释写明的 yield 残余；optee-run.sh 对 xtest2 总是返回 0，失败只能看日志。
   - 2026-12-28 补：yield 残余已修。板上和 QEMU 上都看到两个停了定时器的空闲 vCPU 来回让，现在只看 VENG1，`ponytail:` 注释已删（[wfx-exit-jump](2026-12-28-wfx-exit-jump.md)）。

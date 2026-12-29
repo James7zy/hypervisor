@@ -159,6 +159,8 @@ flowchart LR
 > 2026-12-23 补：有其他 vCPU 排队时，陷入的 WFI 只要这个 vCPU 有自己的唤醒源（VENG1、CNTV 使能且未屏蔽、PPI 未屏蔽）就 block，不再 yield。所以规则 5 的唤醒定时器（`vtimer_wake_arm`）现在也负责这种 WFI，不只是 CPU_SUSPEND 和独占时的 block（[arm-wfi-block](../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
 >
 > 2026-12-28 订正：条件只剩 VENG1。CNTV 停着或屏蔽时 `vtimer_wake_arm` 不装定时器，这样的 WFI 由 SPI、SGI 或 LPI 叫醒；PPI 27 在 GICR 被关着时仍装（[wfx-exit-jump](../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
+>
+> 2026-12-29 补：规则 5 的唤醒截止时间是 CNTV 和 CNTP 中较早的一个，仍是每个 vCPU 一个定时器。CNTP 只在 PPI 30 于本 vCPU 的 `GICR_ISENABLER0` 里已使能时才算，不加 `cntvoff`；都没有就 `hv_timer_del`（[arm-guest-visible-gaps](../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。
 
 ## 分片与估计
 

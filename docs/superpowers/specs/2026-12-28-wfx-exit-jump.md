@@ -107,7 +107,7 @@ VM2RS 这一步（VM2 带 blk、rng 反复重启）里 pCPU1 上两个 vCPU 的�
 2. 定时器已到期但 PPI 27 被 guest 关着：block 后马上被 `hv_timer` 叫醒，和原来的 yield 一样费 CPU。
 3. 两个 VENG1=0 的 vCPU 仍会来回让。
 4. x86 对 IF=0 的 HLT 有同类限制，已有 `ponytail:` 注释。
-5. VENG1=1、在 WFI 前后轮询 CNTP 或内存的 guest：以前独占、共用都能走（时间片中断或 yield），现在独占仍能走，**共用时会挂住**，邻居也空闲时同样（审查用 host 模型两种都跑了，`review-host/runs.txt`）。架构允许：没有唤醒事件的 WFI 可以永不结束。等 CNTP 中断的 guest，根源是 EL2 不投递 PPI 30。Linux 和仓库里的 guest 不受影响。触发条件：要支持这样的 guest 时，先投递 PPI 30。
+5. VENG1=1、在 WFI 前后轮询 CNTP 或内存的 guest：以前独占、共用都能走（时间片中断或 yield），现在独占仍能走，**共用时会挂住**，邻居也空闲时同样（审查用 host 模型两种都跑了，`review-host/runs.txt`）。架构允许：没有唤醒事件的 WFI 可以永不结束。等 CNTP 中断的 guest，根源是 EL2 不投递 PPI 30。Linux 和仓库里的 guest 不受影响。触发条件：要支持这样的 guest 时，先投递 PPI 30。 **2026-12-29 部分关闭**：PPI 30 已使能时 CNTP 到期会结束 WFI；PPI 30 仍不投递，只轮询内存的 guest 不变。“邻居也空闲时同样”只在本 vCPU 先睡下时成立（[arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md) 第 1 节）。
 6. **已修**（cf9a938c，[lost-wakes](2026-12-28-lost-wakes.md) F3）。有 PMU 的 VM，vCPU 正 BLOCKED 时被暂停，期间计数器溢出，恢复后它不会被叫醒，要等下一个唤醒源；中断不丢，下次切入时送到。这是更早就有的另一个缺陷，与本片的判断无关，见 [lifecycle-model](2026-12-28-lifecycle-model.md) 的已知缺口。
 7. **已修**（62cc2d12，[lost-wakes](2026-12-28-lost-wakes.md) F2；host 模型已复现）。手工挂起的 vtimer 不在重查里（推断，没有复现；审查 M3）：guest 在 PPI 27 Active 时写 `ISPENDR0`、关掉 CNTV、deactivate 后立刻 WFI，而物理 PPI 还没进 EL2。换入邻居时 `vgic_restore` 清掉物理 pending，没有人再看 `timer_ppi_pend`，这个 vCPU 睡过去；以前 CNTV 关着会 yield，所以能好。`CPU_SUSPEND` 的重查同样。Linux 不这样做。
 8. **已修**（efc1611a，[lost-wakes](2026-12-28-lost-wakes.md) F1）。**丢唤醒，基线就有，下一片修**（审查 P1，major）：`irq_handler.c` 的 kick 分支看到有未确认的暂停就离开，走不到末尾的 `vgic_flush`。V2 与 V3 共用 pCPU，V3 的 VM 被暂停的同时有人给 V2 发 SPI 或 SGI，两次 kick 合成一次：V2 重新被选中，但没人 flush，它在硬件 WFI 里睡到下一次 kick 或维护中断，时间片也救不了它。host 模型里直接摆出这一次 kick 可复现，SPI、SGI 都丢；离开前先 flush 就收到。QEMU 和板上没有复现。本片没有引入，也没有加重。

@@ -177,7 +177,7 @@ sequenceDiagram
    - HSM 只发 RWX、WB（源码），要直接发 hypercall 才走得到。改它要动三个后端；跟随 PROTECT 还落在[拆块 spec](2026-12-28-stage2-live-split.md) 的重做条件 2 上。改了之后 I7 会失败，这是有意的：同时改 `dom_want()`。
    - **2026-12-28 已裁定**（[VM 只读的页和它的直通设备](2026-12-28-dma-permissions.md)）：只读页与直通设备互斥，后来的一方得到 EBUSY，模型加了不变量 I9；类型不进域是规则，不是缺陷。
 2. **切开 AMD-Vi 的 2 MB 叶子**：对带直通设备的 DM VM 部分 UNMAP 一块 2 MB，仍会挡住它的全部设备而 hypercall 返回 HC_OK，现象与 D1 相同。这是写明的行为（ADR-0043 的降级），本片不改。**2026-12-28 已裁定**：不改代码，后果写进 `hypercall.h`（[spec](2026-12-28-dma-permissions.md) 的 F3）。
-3. **PA 上限**：`s2_map` 收 2^48 以下的 PA，而 `VTCR_EL2.PS` 是 40 位；测试的参考映射用同一个上限，所以看不出来。现在的调用方只传检查过的 PA（源码）。
+3. **PA 上限**：`s2_map` 收 2^48 以下的 PA，而 `VTCR_EL2.PS` 是 40 位；测试的参考映射用同一个上限，所以看不出来。现在的调用方只传检查过的 PA（源码）。 **2026-12-29 关闭，不是缺陷**：没有调用方送得进这样的 PA，硬件也以地址大小错误拒绝访问（[arm-guest-visible-gaps](2026-12-29-arm-guest-visible-gaps.md) 第 3 节）。
 4. **大范围 UNMAP 的耗时**：每撤一页 4 KB 都从头扫一遍所在的表，全程持表锁。D1 修复后 AMD-Vi 的域也是这样，持 `iommu_lock`，在 CPU 的表之外再扫一遍：审查在本机实测 `amdvi_pt_unmap`，128 MB 从 0.10 ms 变成 3.7 ms，480 MB 从 0.37 ms 变成 10 ms；这时若有设备故障，`iommu_fault_count` 要等同一把锁（源码）。Stage-2 本机实测 128 MB 约 4 ms，480 MB 约 15 ms，PROTECT 是 0.3 ms、0.7 ms（`bench.c`）；A55 上更慢（推断）。DM 的正常路径是 destroy，不受影响。改法：离开一张表时才检查它是否空，`s2_table.c`、`npt.c`、`amdvi_tbl.c` 一起改。
 5. 没有随机覆盖（VM 复位和 VM1 重启已由[后续切片](2026-12-28-dma-permissions.md)补上，不变量 I10）：`svm.c`、`vmx.c`、`vtd.c`、`amd_iommu.c` 的胶水（只有表层）；静态 VM 的设备域；PCI BAR 和平台设备的映射；系统层的 FWB 和 1 GB 块。
 6. 模型是顺序一致的，弱内存序看不到；TLB 模型不管 X，只在表里查；两个模型都不看 `VTCR_EL2`，PA 位数或起始级写错看不出来（审查实测：改成 32 位 PA，所跑的 host 测试全过）；系统层不能带 ASan；`guest/vm.c` 的胶水仍是测试里的副本。
