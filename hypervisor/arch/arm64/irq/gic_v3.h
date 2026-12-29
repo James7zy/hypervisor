@@ -76,8 +76,9 @@ void gic_kick_pcpu(u32 cpu);
 /* The EL2 timer's priority; every other physical interrupt has 0xA0. Which of
  * several pending at one priority comes first is the GIC's choice (IHI 0069
  * 4.8): kicks without a gap could keep a time slice from ending. EL2 takes
- * one interrupt at a time, masked: this orders them and nests none. */
+ * its interrupts masked, one after the other: this orders them, nests none. */
 #define GIC_PRIO_HYP_TIMER 0x90U
+#define GIC_SPURIOUS       1023U    /* an acknowledge with nothing to take */
 
 /* ICC_SGI1R_EL1's target fields for the PE `mpidr` (Arm IHI0069): its
  * Aff3.Aff2.Aff1 and a TargetList bit for its Aff0, below 16 on every board

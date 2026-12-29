@@ -107,8 +107,8 @@ el2_irq_entry:
      * caller-saved frame the C handler is allowed to clobber, plus the
      * exception-return pair; callee-saved regs are the handler's job per
      * the ABI. It returns with IRQs masked: a window (cpu_arch_irq_enable)
-     * takes one interrupt at most, so vCPUs that kick this pCPU as fast as
-     * they can do not keep it from its run loop. */
+     * takes a kick and one other interrupt at most, so vCPUs that kick this
+     * pCPU as fast as they can do not keep it from its run loop. */
     stp     x29, x30, [sp, #-16]!
     stp     x0,  x1,  [sp, #-16]!
     stp     x2,  x3,  [sp, #-16]!

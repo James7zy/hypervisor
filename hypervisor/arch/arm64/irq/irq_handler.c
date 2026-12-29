@@ -29,18 +29,16 @@
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
 
-void el2_irq_handler(void)
+/* One acknowledged interrupt. The kick's priority is dropped here, but it
+ * comes back still Active (el2_irq_handler); where it leaves for the run loop
+ * instead, or halts, it is deactivated first. */
+static void irq_take(u32 intid)
 {
-    u32 intid = gic_ack_irq();
-
     trace_2l(TRACE_VMEXIT_EXTERNAL_INTERRUPT, intid, 0);
 
     if (intid == BOARD_KICK_SGI) {
-        /* Cross-core IPI. Priority-drop + deactivate the physical kick first
-         * (no LR linkage gates it) so it can't storm regardless of which path
-         * below we take. */
+        /* Cross-core IPI. */
         gic_priority_drop(intid);
-        gic_deactivate(intid);
 
         /*
          * Whole-VM power-down (M11 slice A): the SYSTEM_OFF sweep set every
@@ -65,6 +63,7 @@ void el2_irq_handler(void)
                  * Return instead — sched_loop re-picks and stays live. */
                 return;
             }
+            gic_deactivate(intid);
             if (cv == NULL) {
                 printk("[hv] pCPU%u: no vCPU, parking\n",
                        (unsigned)current_vcpu_id());
@@ -99,6 +98,7 @@ void el2_irq_handler(void)
          * may ack; idle IRQs must return to EL2, never unwind a stale hv_ctx. */
         if (!cpu_arch_this_percpu()->idle_window &&
             sched_pause_pending(current_vcpu_id())) {
+            gic_deactivate(intid);
             sched_preempt_request();
             hv_restore();
         }
@@ -245,5 +245,26 @@ void el2_irq_handler(void)
         /* Unexpected (incl. spurious 1023): drop AND deactivate. */
         gic_priority_drop(intid);
         gic_deactivate(intid);
+    }
+}
+
+void el2_irq_handler(void)
+{
+    u32 intid = gic_ack_irq();
+
+    irq_take(intid);
+    if (intid == BOARD_KICK_SGI) {
+        /* All but the EL2 timer have one priority, and which of them the GIC
+         * signals first is its own choice (QEMU: the lowest INTID, the kick):
+         * vCPUs that kick a sibling here without end could keep another VM's
+         * device interrupt waiting for good. An Active interrupt is never
+         * signalled (IHI 0069 4): with the kick still Active this takes one
+         * of the others, or nothing. A kick sent meanwhile stays pending.
+         * Last, as the other one may leave for the run loop. */
+        __asm__ volatile("isb");    /* the priority drop comes first */
+        intid = gic_ack_irq();      /* complete, before the deactivation */
+        gic_deactivate(BOARD_KICK_SGI);
+        if (intid != GIC_SPURIOUS)
+            irq_take(intid);
     }
 }
