@@ -322,6 +322,9 @@ struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
      * wants (bit n = INTID n; atomic, vgic_lr.h). Per VM, not per vCPU:
      * a reroute moves the pending bit, the line stays the VM's. */
     u64 resample[VGIC_SPI_WORDS];
+    /* bound SPIs disabled at the physical distributor till the vCPU they are
+     * routed to is switched in (bit n = INTID n; written under pt_lock) */
+    u64 pt_held[VGIC_SPI_WORDS];
 };
 
 struct vgicv3_redist {              /* one GICR shadow per vCPU */

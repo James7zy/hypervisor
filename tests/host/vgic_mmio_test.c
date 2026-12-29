@@ -428,12 +428,20 @@ static void round_go(u32 r, bool bind)
     (void)wait_change(&arrived, r - 1U);
 }
 
-/* the line enabled and routed as the register says, or released and off */
+static bool line_held(void)
+{
+    return (__atomic_load_n(&vm[1].arch.vgicd.pt_held[0], __ATOMIC_SEQ_CST) & (1ULL << 40)) != 0ULL;
+}
+
+/* the line enabled, or held till its vCPU is current, and routed as the
+ * register says; or released, off and not held */
 static bool line_ok(bool bound)
 {
+    bool en = __atomic_load_n(&hw_en[72], __ATOMIC_SEQ_CST) != 0U;
+
     if (!bound)
-        return __atomic_load_n(&hw_en[72], __ATOMIC_SEQ_CST) == 0U;
-    return __atomic_load_n(&hw_en[72], __ATOMIC_SEQ_CST) == 1U &&
+        return !en && !line_held();
+    return en != line_held() &&
            __atomic_load_n(&hw_route[72], __ATOMIC_SEQ_CST) ==
            cfg[1].vcpu_pcpu[vgicd_spi_target(&vm[1], 40U)];
 }
@@ -450,8 +458,8 @@ static bool more(u32 r, u32 rounds, const struct timespec *t0, long ms)
 }
 
 /* A reroute against the real bind and unbind, each round both at once:
- * a released line stays disabled, a bound one ends enabled and routed as
- * the register says (bind does not use a route the reroute changed).
+ * a released line stays disabled, a bound one ends enabled or held and
+ * routed as the register says (bind does not use a route the reroute changed).
  * Then two vCPUs rerouting at once (this thread the second): the same.
  * Two threads only. */
 static void reroute_races(void)
@@ -628,22 +636,23 @@ int main(void)
     vgicd_spi_bind(&vm[0], 41U, 73U, false);
     TEST_ASSERT(hw_en[72] == 1U && hw_route[72] == 2U && hw_en[73] == 1U && hw_route[73] == 0U);
     /* a changed route: disabled around the IROUTER write, which follows
-     * the target to its pCPU; an unchanged one touches nothing, nor does
-     * one of a released line */
+     * the target to its pCPU, and held if that vCPU (vCPU0) is not current
+     * there; an unchanged one touches nothing, nor does one of a released
+     * line */
     logging = true;
-    static const struct { u64 off; u8 size; u64 val; const char *steps; u8 pcpu; } rt[] = {
-        { PT_ROUTER, 8, 1U, "DRE", 3U },
-        { PT_ROUTER, 8, 1U, "", 3U },
-        { PT_ROUTER + 4U, 4, 0U, "", 3U },    /* the high half, Aff3: still vCPU1 */
-        { PT_ROUTER, 4, 0U, "DRE", 2U },
-        { PT_ROUTER, 4, 0x80000000U, "", 2U }, /* IRM=1: vCPU0 */
+    static const struct { u64 off; u8 size; u64 val; const char *steps; u8 pcpu, en; } rt[] = {
+        { PT_ROUTER, 8, 1U, "DRE", 3U, 1U },
+        { PT_ROUTER, 8, 1U, "", 3U, 1U },
+        { PT_ROUTER + 4U, 4, 0U, "", 3U, 1U },    /* the high half, Aff3: still vCPU1 */
+        { PT_ROUTER, 4, 0U, "DR", 2U, 0U },
+        { PT_ROUTER, 4, 0x80000000U, "", 2U, 0U }, /* IRM=1: vCPU0 */
     };
     for (u32 i = 0; i < sizeof(rt) / sizeof(rt[0]); i++) {
         hw_n = 0U;
         (void)access(gicd, rt[i].off, rt[i].size, true, rt[i].val);
         hw_log[hw_n] = '\0';
         TEST_ASSERT(strcmp(hw_log, rt[i].steps) == 0 && hw_route[72] == rt[i].pcpu &&
-                    hw_en[72] == 1U);
+                    hw_en[72] == rt[i].en && line_held() == (rt[i].en == 0U));
     }
     hw_n = 0U;
     vgicd_spi_unbind(&vm[1], 40U, 72U);

@@ -1176,8 +1176,9 @@ void vgic_restore(struct vcpu *vcpu)
 {
     /* cur_vcpu, stored by the switch, before the binding reads below
      * (pt_check, take()): pairs with ptdev drained's fence, which lets a
-     * vCPU not current go -- and before the clears and pending sets:
-     * vgic_kick sends no kick for a vCPU not current */
+     * vCPU not current go -- and before the clears, the pending sets and
+     * the lines held: for a vCPU not current vgic_kick sends no kick, and
+     * spi_rearm enables no line */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     SYSREG_WRITE(ICH_HCR_EL2,  vcpu->arch.ich_hcr_el2);
     SYSREG_WRITE(ICH_VMCR_EL2, vcpu->arch.ich_vmcr_el2);
@@ -1209,6 +1210,7 @@ void vgic_restore(struct vcpu *vcpu)
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
+    vgicd_spi_unhold(vcpu);
     /* Clears asked while this vCPU was switched out or (becoming) its
      * pCPU's current: no other pCPU writes the saved list. */
     vgic_lr_clear_asked(vcpu);

@@ -110,5 +110,7 @@ void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys);
  * outlive a release (vm_arch_ptdev_unbind). Under pt_lock, so callable
  * with the VM's vgic_lock held. True if it acted. */
 bool vgicd_spi_hw(struct vm *m, u32 vintid, u32 pintid, void (*act)(u32 intid));
+/* v is this pCPU's current vCPU: enable the bound SPIs held for it. */
+void vgicd_spi_unhold(struct vcpu *v);
 
 #endif /* HV_VGIC_V3_MMIO_H */

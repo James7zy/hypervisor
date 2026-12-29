@@ -138,7 +138,8 @@ struct vgic_post {
     u32  asked;              /* ... or asked these vCPUs' pCPUs (bit = idx) */
     u32  wake;               /* ICACTIVER asked these: a level line still high,
                               * or a pend its Active copy held, is due once
-                              * they run. Not asked: a read of the state is too. */
+                              * they run. Not asked: a read of the state is too.
+                              * And these have a line held (spi_rearm). */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
     u32  reprio;             /* IPRIORITYR, enable/group/CTLR: re-list these vCPUs (bit = idx) */
@@ -220,6 +221,48 @@ static u32 state_asked(struct vm *m, u32 only)
     return a;
 }
 
+/* Under pt_lock: bound SPI `id`, disabled just now, may fire again by what
+ * its guest did, not its device. Enabled if its target `t` is current; else
+ * held till that is switched in (vgicd_spi_unhold): each time it would take
+ * the time of the vCPU that is. What pends meanwhile waits in the Distributor.
+ * Both route it to the vCPU they looked at: a sibling may have written
+ * IROUTER and not come to the physical route yet, which is another pCPU's. */
+static void spi_rearm(struct vm *m, u32 id, u32 phys, u32 t, struct vgic_post *post)
+{
+    u64 bit = 1ULL << (id % 64U), *w = &m->arch.vgicd.pt_held[id / 64U];
+
+    gic_spi_route(phys, m->config->vcpu_pcpu[t]);
+    __atomic_fetch_or(w, bit, __ATOMIC_RELAXED);
+    dmb_ish();      /* pairs with vgic_restore's fence, as vgic_kick: it sees the bit, or this sees it */
+    if (vgic_is_current(&m->vcpu[t])) {
+        __atomic_fetch_and(w, ~bit, __ATOMIC_RELAXED);
+        gic_spi_enable(phys);
+    } else {
+        post->wake |= 1U << t;      /* asleep, it would miss the device's next one */
+    }
+}
+
+void vgicd_spi_unhold(struct vcpu *v)
+{
+    struct vgicv3_dist *d = &v->owner->arch.vgicd;
+
+    for (u32 w = 0; w < VGIC_SPI_WORDS; w++) {
+        if (__atomic_load_n(&d->pt_held[w], __ATOMIC_RELAXED) == 0ULL)
+            continue;
+        spin_lock(&pt_lock);
+        for (u64 b = d->pt_held[w]; b != 0ULL; b &= b - 1ULL) {
+            u32 id = w * 64U + (u32)__builtin_ctzll(b), phys = vgicd_spi_phys(v->owner, id);
+
+            if (vgicd_spi_target(v->owner, id) == v->vcpu_idx) {
+                __atomic_fetch_and(&d->pt_held[w], ~(b & -b), __ATOMIC_RELAXED);
+                gic_spi_route(phys, v->owner->config->vcpu_pcpu[v->vcpu_idx]);
+                gic_spi_enable(phys);
+            }
+        }
+        spin_unlock(&pt_lock);
+    }
+}
+
 static void vgic_post_run(struct vgic_post *p)
 {
     if (p->drain != NULL) {
@@ -249,8 +292,7 @@ static void vgic_post_run(struct vgic_post *p)
 
         if (phys != 0U) {
             gic_spi_disable(phys);        /* waits for RWP */
-            gic_spi_route(phys, t->owner->config->vcpu_pcpu[t->vcpu_idx]);
-            gic_spi_enable(phys);
+            spi_rearm(p->m, p->reroute, phys, t->vcpu_idx, p);
         }
         spin_unlock(&pt_lock);
 
@@ -346,6 +388,7 @@ void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys)
 {
     spin_lock(&pt_lock);
     __atomic_store_n(&m->arch.vgicd.pt_phys[intid - 32U], 0U, __ATOMIC_RELAXED);
+    __atomic_fetch_and(&m->arch.vgicd.pt_held[intid / 64U], ~(1ULL << (intid % 64U)), __ATOMIC_RELAXED);
     gic_spi_disable(phys);
     spin_unlock(&pt_lock);
 }
@@ -463,7 +506,8 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * on whichever vCPU it was routed to. For a passthrough SPI, also
          * at the distributor: drop a pending not yet acknowledged, and
          * deactivate one EL2 acknowledged for that discarded copy -- no
-         * list register will ever release it. A software level line owes
+         * list register will ever release it -- disabled till its vCPU
+         * runs, for it may fire again at once (spi_rearm). A software level line owes
          * its resample, as from a list register: still high, it is
          * pending again. One already in a list register is left to the
          * guest's deactivate. Per bound bit, the binding is read again and
@@ -496,8 +540,11 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                 phys = vgicd_spi_phys(m, id);   /* 0 if released meanwhile */
                 if (phys != 0U) {
                     gic_spi_clear_pending(phys);
-                    if (was)
+                    if (was) {
+                        gic_spi_disable(phys);
                         gic_spi_clear_active(phys);
+                        spi_rearm(m, id, phys, vgicd_spi_target(m, id), post);
+                    }
                 }
                 spin_unlock(&pt_lock);
             }
