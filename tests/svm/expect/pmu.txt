@@ -7,3 +7,8 @@ SVM: VM1 cycle counter counts, event counter 0 saw 5 SW_INCR
 SVM: VM1 vCPU1 started again finds its PMU as reset
 SVM: VM1 vCPU1 takes overflow interrupts again after its re-ON
 SVM: VM1 PMU overflow interrupt taken twice
+SVM: VM1 CNTV interrupts end its WFI
+SVM: VM1 sleeps past its CNTP while PPI 30 is disabled
+SVM: VM1 CNTP interrupts end its WFI
+SVM: VM1 CNTP interrupt when its sibling enables PPI 30
+SVM: VM1 CNTP interrupt again after each EOI while it is due

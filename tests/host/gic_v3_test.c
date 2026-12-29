@@ -265,6 +265,10 @@ static void test_timer_prio(const struct entry *e)
     }
     check(others >= 3U && p[BOARD_KICK_SGI] == 0xA0U, e, "clear at once",
           "the kick's priority is not 0xA0, or too few are set");
+    /* PPI 30, the EL1 physical timer's: ready for a real-time VM to enable */
+    check(p[30] == 0xA0U && (*reg32(fake_gicr, GICR_SGI_OFFSET + GICR_IGROUPR0) & (1U << 30)) != 0U &&
+              (*reg32(fake_gicr, GICR_SGI_OFFSET + GICR_ISENABLER0) & (1U << 30)) == 0U,
+          e, "clear at once", "PPI 30 is not Group 1, priority 0xA0 and disabled");
 }
 
 int main(void)

@@ -6,7 +6,7 @@
  * the EL2 interrupt handler, the whole vGIC with its virtual ITS, the
  * passthrough table, arm64's vCPU save and restore (guest/vm.c) and
  * handle_wfx (cut out of vmexit.c by the Makefile). The hardware is a
- * register file by name, one per pCPU, and of the physical GIC PPI 27 and 23,
+ * register file by name, one per pCPU, and of the physical GIC PPI 27, 30 and 23,
  * the maintenance PPI (worked out of the live list registers), six
  * passed-through SPIs and the LPIs of a passed-through function: its driver
  * (gic_its.c) is linked too, and the commands it sends are carried out here.
@@ -38,7 +38,9 @@
  *  12 an LPI reaches the vCPU its ITS commands say, no more often than sent
  *     in this boot, and not once it is disabled and the INV done;
  *  13 a VM loses the time of two LPIs of another's vector at the most till
- *     that VM's vCPU has been back on the pCPU.
+ *     that VM's vCPU has been back on the pCPU;
+ *  14 a real-time vCPU's EL1 physical timer interrupts it, asleep or not, once
+ *     each time it is due and while its ISENABLER0 says so; no other VM's does.
  *
  * Accepted (the specs spi-ack-owner, passthrough-release-gaps): an interrupt
  * EL2 took before a line or a vector changed hands may arrive once at its old
@@ -100,6 +102,7 @@ void el2_irq_handler(void);
 #define VN    "vCPU %u.%u"
 #define VA(v) (v)->owner->id, (v)->vcpu_idx
 #define T27   BOARD_VTIMER_IRQ
+#define T30   30U                           /* the EL1 physical timer's PPI */
 #define NSPI  6U                            /* a VM's own SPIs, and its watchdog's */
 #define SPI(m) (64U + 8U * (m)->id)
 #define WDT_VIRQ(m) (SPI(m) + NSPI)
@@ -107,13 +110,14 @@ void el2_irq_handler(void);
 
 /* ---- the machine ------------------------------------------------------- */
 enum { R_NONE, R_CNTPCT, R_CNTFRQ, R_CNTV_CTL, R_CNTV_CVAL, R_CNTHP_CTL, R_CNTHP_CVAL, R_HCR,
-       R_TPIDR, R_VMPIDR, R_VTTBR, R_ICH_HCR, R_ICH_VMCR, R_LR0, R_LR1, R_LR2, R_LR3, R_VTR, R_DFR0, R_PMCR };
+       R_TPIDR, R_VMPIDR, R_VTTBR, R_ICH_HCR, R_ICH_VMCR, R_LR0, R_LR1, R_LR2, R_LR3, R_VTR, R_DFR0, R_PMCR, R_CNTP_CTL,
+       R_CNTP_CVAL };
 #define R_MAX 160U
 static const char *sr_name[R_MAX] = {
     "", "CNTPCT_EL0", "CNTFRQ_EL0", "CNTV_CTL_EL0", "CNTV_CVAL_EL0", "CNTHP_CTL_EL2",
     "CNTHP_CVAL_EL2", "HCR_EL2", "TPIDR_EL1", "VMPIDR_EL2", "VTTBR_EL2", "ICH_HCR_EL2",
     "ICH_VMCR_EL2", "ICH_LR0_EL2", "ICH_LR1_EL2", "ICH_LR2_EL2", "ICH_LR3_EL2", "ICH_VTR_EL2",
-    "ID_AA64DFR0_EL1", "PMCR_EL0",
+    "ID_AA64DFR0_EL1", "PMCR_EL0", "CNTP_CTL_EL0", "CNTP_CVAL_EL0",
 };
 static struct hw {
     u64 sr[R_MAX];
@@ -123,6 +127,7 @@ static struct hw {
     bool kact;                              /* the kick is Active: not signalled, one that comes stays pending */
     u32 takes;                              /* interrupts since EL2 was entered for one */
     bool act27, pend27, en27;               /* PPI 27 at the GIC */
+    bool act30, pend30, en30;               /* PPI 30, whose level is the CNTP */
     bool act23, en23, pend23, ovf23;        /* PPI 23, and the PMU's level */
     bool in_guest, in_run, asleep;
     u32 acked;                              /* the last interrupt EL2 took */
@@ -245,20 +250,25 @@ static u32 wr_val;
 static bool cpu_on_0;                       /* TD_CPU_ON is of vCPU 0, not 1 */
 static enum todo todo[NV];
 static u32 got[NV], got27[NV], got23[NV];   /* directed: SPIs taken, by bit; timer and PMU interrupts */
+static u32 got30[NV];                       /* CNTP interrupts, */
+static u32 high30;                          /* how many handlers leave the timer due, */
+static u64 end30;                           /* and what the others write to CNTP_CTL */
+static u16 first[16];                       /* INTIDs in the order they were first taken, */
+static u32 firsts;                          /* and how many */
 static u32 gotl[NV];                        /* LPIs, by bit */
 
 enum cov { C_LOAD, C_CPU_ON, C_REFUSED, C_ON_PENDING, C_ALREADY, C_REBOOT, C_DM_RESET, C_RELAUNCH,
            C_MOVED, C_WAKE_TIMER, C_BLOCK, C_WFI, C_SUSPEND, C_CPU_OFF, C_STOP, C_SGI,
            C_SPI, C_TIMER, C_MAINT, C_IDLE_PPI, C_WDT, C_IO, C_HAND, C_OVF, C_SETTLED,
            C_MSI, C_MSI_NO, C_LPI, C_PLPI, C_CMD, C_BIND, C_BUSY, C_RELEASE, C_LINE, C_LINE_TAKEN,
-           C_REROUTE, C_NEW_VM, C_UIE, C_FULL, C_NR };
+           C_REROUTE, C_NEW_VM, C_UIE, C_FULL, C_CNTP, C_NR };
 static const char *const cov_name[C_NR] = {
     "loads", "CPU_ON", "refused", "ON_PENDING", "ALREADY_ON", "reboots", "DM resets", "relaunches",
     "moved", "timer wakes", "blocks", "trapped WFIs", "suspends", "CPU_OFF", "guest stops", "SGIs",
     "SPIs", "timer PPIs", "maintenance", "PPIs with no vCPU", "watchdog", "I/O", "hand-pended timers slept on",
     "PMU overflows", "settled", "MSIs", "refused MSIs", "LPIs taken", "physical LPIs", "ITS commands",
     "lines bound", "lines busy", "lines released", "line interrupts", "lines taken", "reroutes",
-    "lines to another VM", "underflows", "lists full of lines" };
+    "lines to another VM", "underflows", "lists full of lines", "CNTP interrupts" };
 static u64 *cov;                            /* shared with the parent */
 #define COV(c) (cov[c]++)
 
@@ -429,6 +439,11 @@ static bool line_maint(u32 p)
     }
     return eoi || ((R(p, ICH_HCR) & ICH_HCR_EL2_UIE) != 0U && valid <= 1U);
 }
+static bool line30(u32 p)
+{
+    return hw[p].en30 && !hw[p].act30 &&
+           (hw[p].pend30 || ((R(p, CNTP_CTL) & 3U) == 1U && now >= R(p, CNTP_CVAL)));
+}
 static bool line_hyp(u32 p) { return (R(p, CNTHP_CTL) & 1U) != 0U && now >= R(p, CNTHP_CVAL); }
 static bool line23(u32 p) { return (hw[p].ovf23 || hw[p].pend23) && hw[p].en23 && !hw[p].act23; }
 static const u8 *lpi_prop(u32 p);
@@ -458,7 +473,7 @@ static u64 lready(u32 p)
 static bool irq(u32 p)
 {
     return (hw[p].kick != 0U && !hw[p].kact) || line23(p) || line_maint(p) || line_hyp(p) || line27(p) ||
-           line_spi(p) != NPL || lready(p) != 0U;
+           line30(p) || line_spi(p) != NPL || lready(p) != 0U;
 }
 static bool can(u32 p) { return !hw[p].asleep || irq(p); }
 
@@ -544,6 +559,8 @@ static u64 next_timer(void)
     for (u32 p = NG; p < NR_CPUS; p++) {
         if ((R(p, CNTV_CTL) & 3U) == 1U && hw[p].en27 && !hw[p].act27 && R(p, CNTV_CVAL) < d)
             d = R(p, CNTV_CVAL);
+        if ((R(p, CNTP_CTL) & 3U) == 1U && hw[p].en30 && !hw[p].act30 && R(p, CNTP_CVAL) < d)
+            d = R(p, CNTP_CVAL);
         if ((R(p, CNTHP_CTL) & 1U) != 0U && R(p, CNTHP_CVAL) < d)
             d = R(p, CNTHP_CVAL);
     }
@@ -718,6 +735,11 @@ static u32 ack(void)
         hw[me].pend27 = false;
         return T27;
     }
+    if (line30(me)) {
+        hw[me].act30 = true;
+        hw[me].pend30 = false;
+        return T30;
+    }
     if (line_spi(me) != NPL)
         return ack_spi();
     if (lready(me) != 0U) {
@@ -773,6 +795,8 @@ void gic_ppi_set_active(u32 c, u32 i, bool on)
 {
     if (i == T27)
         hw[c].act27 = on;
+    else if (i == T30)
+        hw[c].act30 = on;
     else if (i == BOARD_PMU_IRQ)
         hw[c].act23 = on;
 }
@@ -789,16 +813,22 @@ void gic_deactivate(u32 i)
 }
 void gic_ppi_set_enable(u32 c, u32 i, bool e)
 {
-    if (i == T27)
+    if (i == T27) {
         hw[c].en27 = e;
-    else if (i == BOARD_PMU_IRQ)
+    } else if (i == BOARD_PMU_IRQ) {
         hw[c].en23 = e;
+    } else if (i == T30) {
+        life_yield();                       /* e is from before what others do here */
+        hw[c].en30 = e;
+    }
 }
 bool gic_ppi_get_active(u32 c, u32 i) { return i == T27 ? hw[c].act27 : i == BOARD_PMU_IRQ && hw[c].act23; }
 void gic_ppi_set_pending(u32 c, u32 i, bool on)
 {
     if (i == T27)
         hw[c].pend27 = on;
+    else if (i == T30)
+        hw[c].pend30 = on;
     else if (i == BOARD_PMU_IRQ)
         hw[c].pend23 = on;
 }
@@ -1661,11 +1691,25 @@ static bool guest_irq(struct vcpu *v)
 
     lr[best] ^= ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE;
     k->act = (u16)(id + 1U);
+    u32 seen = 0;
+
+    while (seen < firsts && first[seen] != id)
+        seen++;
+    if (seen == firsts && firsts < sizeof(first) / sizeof(first[0]))
+        first[firsts++] = (u16)id;
     if (id < 16U) {
         k->owed &= ~(1U << id);
     } else if (id == BOARD_PMU_IRQ && m->config->pmu) {
         hw[me].ovf23 = false;               /* its handler clears the overflow */
         got23[SV(v)]++;
+    } else if (id == T30) {
+        CK(44, m->config->rt, VN ", not real-time, takes a CNTP interrupt", VA(v));
+        got30[SV(v)]++;
+        COV(C_CNTP);
+        if (high30 != 0U || (until == NULL && !settle && rnd(8) == 0U))
+            high30 -= high30 != 0U;
+        else
+            R(me, CNTP_CTL) = end30;
     } else if (id == T27) {
         CK(44, k->armed, VN " takes a timer interrupt, its timer never armed in this boot", VA(v));
         got27[SV(v)]++;
@@ -1889,11 +1933,12 @@ static void random_guest(struct vcpu *v)
         ram[rnd(sizeof(ram))] = (u8)steps;
     if (settle) {
         R(me, CNTV_CTL) = 2;
+        R(me, CNTP_CTL) = 0;
         leave(v);
         wdt_off(m);
         wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U * (SPI(m) / 32U), 4, 0xFFU << (SPI(m) % 32U));
         wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U, 4, PLBITS);
-        wr_rd(v, VGICR_ISENABLER0, 0xFFFFU);
+        wr_rd(v, VGICR_ISENABLER0, 0xFFFFU | (m->config->rt ? 1U << T30 : 0U));
         if (k->gic_up && vits_present(m))
             its_op(v);
         suspend(v);
@@ -1916,6 +1961,18 @@ static void random_guest(struct vcpu *v)
         default: k->armed = true; wr_rd(v, VGICR_ISPENDR0, 1U << T27); break;
         }
         enter(v);
+        return;
+    }
+    if (m->config->rt && k->gic_up && !bu && rnd(16) == 0U) {   /* its CNTP, and PPI 30 in either frame */
+        if (rnd(3) != 0U) {
+            R(me, CNTP_CVAL) = now + rnd(400);
+            R(me, CNTP_CTL) = rnd(8) != 0U ? 1U : rnd(4);
+        } else {
+            leave(v);
+            wr(m, BOARD_GIC_RDIST_BASE + rnd(m->config->nr_vcpus) * VGICR_STRIDE + VGICR_SGI_OFFSET +
+                  (rnd(4) != 0U ? VGICR_ISENABLER0 : VGICR_ICENABLER0), 4, 1U << T30);
+            enter(v);
+        }
         return;
     }
     if (k->busy != 0U && !bu) {
@@ -2436,8 +2493,12 @@ static void check_quiet(void)
             CK(41, v->state != VCPU_BLOCKED || (v->arch.cntv_ctl & 3U) != 1U, VN " sleeps past its timer", VA(v));
             /* but for one that sleeps with that very interrupt in service */
             CK(41, !in || k->act == T27 + 1U || (R(c, CNTV_CTL) & 3U) != 1U, VN " idles past its timer", VA(v));
+            if (m->config->rt && v->state != VCPU_OFF)
+                CK(41, hw[c].en30 == ((m->arch.vgicr[j].isenabler0 & 1U << T30) != 0U),
+                   "PPI 30 of " VN " is %s, in its frame it is not", VA(v), hw[c].en30 ? "enabled" : "disabled");
             if (!in && v->state != VCPU_BLOCKED)
                 continue;
+            CK(41, !m->config->rt || !hw[c].act30 || k->act == T30 + 1U, VN " sleeps, PPI 30 left Active", VA(v));
             CK(36, (k->owed & m->arch.vgicr[j].isenabler0) == 0U, VN " sleeps, SGIs %x lost", VA(v), k->owed);
             CK(36, !vm_arch_pmu(m) || !hw[c].ovf23 || k->act == BOARD_PMU_IRQ + 1U,
                VN " sleeps, its PMU overflow lost", VA(v));
@@ -3844,6 +3905,538 @@ static void case_cntp_late(void)
     CK(41, v2_cntp_due(), VN " sleeps past its CNTP, PPI 30 enabled by a sibling after its WFI", VA(V2));
 }
 
+/* ---- a real-time vCPU's EL1 physical timer. VM2 has pCPU2 to itself (and
+ * pCPU3 for vCPU 2.1): its WFI does not trap, so only the physical PPI 30
+ * ends it, enabled as the guest's own ISENABLER0 says. ---- */
+#define GR(r) (BOARD_GIC_RDIST_BASE + VGICR_SGI_OFFSET + VGICR_##r)     /* of its vCPU 0 */
+#define B30   (1U << T30)
+static bool v2_got30(void) { return got30[SV(V2)] != 0U; }
+static bool v2_wrote(void) { return todo[SV(V2)] == TD_HOLD; }
+static bool v3_wrote(void) { return todo[SV(V3)] == TD_HOLD; }
+static bool v2_listed30(void)
+{
+    for (u32 i = 1; i < 4U; i++)
+        if ((hw[2].sr[R_LR0 + i] >> 62) == 1U && (hw[2].sr[R_LR0 + i] & ICH_LR_VINTID_MASK) == T30)
+            return v2_in_guest();
+    return false;
+}
+/* Back in its guest, to do what the case says next: an SPI of its own ends
+ * its WFI, which traps too if the pCPU had work of its own. */
+static void rouse(void)
+{
+    todo[SV(V2)] = TD_HOLD;
+    if (hw[2].asleep)
+        pulse(&vm[2], SPI(&vm[2]));
+    run(2, v2_in_guest);
+    PRE(v2_in_guest());
+}
+static void v2_wr(u64 at, u32 val)
+{
+    rouse();
+    wr_at = at;
+    wr_val = val;
+    todo[SV(V2)] = TD_WR;
+    run(2, v2_wrote);
+    PRE(v2_wrote());
+}
+static void cntp(u64 ctl, u64 in)           /* its guest's own, untrapped */
+{
+    rouse();
+    R(2, CNTP_CVAL) = now + in;
+    R(2, CNTP_CTL) = ctl;
+}
+#define SOON 1000000U
+static void to_wfi(void)                    /* it takes what there is, and sleeps */
+{
+    todo[SV(V2)] = TD_IDLE;
+    run(2, never);
+    CK(45, hw[2].asleep, VN " finds no rest: %u CNTP interrupts", VA(V2), got30[SV(V2)]);
+}
+/* n CNTP interrupts since the count began, each ended, none on its way */
+static void had30(u32 n, const char *when)
+{
+    to_wfi();
+    CK(41, got30[SV(V2)] == n, VN ", CNTP %s: %u interrupts, not %u", VA(V2), when, got30[SV(V2)], n);
+    CK(41, !hw[2].act30 && !waits(V2), VN ", CNTP %s: PPI 30 is left %s", VA(V2), when,
+       hw[2].act30 ? "Active" : "waiting");
+    got30[SV(V2)] = 0;
+}
+static void takes30(const char *when)       /* asleep before, one interrupt at the time set */
+{
+    cntp(1, SOON);
+    got30[SV(V2)] = 0;
+    to_wfi();
+    PRE(!v2_got30() && now < R(2, CNTP_CVAL));
+    now = R(2, CNTP_CVAL);
+    had30(1, when);
+}
+static bool rt_pmu;
+static void start_rt(u32 n)
+{
+    PRE(vm_create(&vm[2], &vm_configs[2]) == VM_LC_OK &&
+        vm_set_affinity(&vm[2], (u8[VCPUS_PER_VM]){ 2, 3, 3, 3 }, n, true, rt_pmu, false) == VM_LC_OK &&
+        sched_vm_start(&vm[2]) == VM_LC_OK);
+    run(2, v2_up);
+    PRE(v2_up());
+    if (n > 1U) {
+        second_on();
+        todo[SV(V21)] = TD_HOLD;
+    }
+}
+static void start_rt30(u32 n)
+{
+    start_rt(n);
+    v2_wr(GR(ISENABLER0), B30);
+}
+/* due with its interrupts masked: in a list register, not taken */
+static void listed30(void)
+{
+    cntp(1, 0);
+    got30[SV(V2)] = 0;
+    run(2, v2_listed30);
+    CK(41, v2_listed30(), VN ", its CNTP due, has no PPI 30 listed", VA(V2));
+}
+static void in_handler30(void)
+{
+    listed30();
+    todo[SV(V2)] = TD_RUN;
+    run(2, v2_got30);
+    PRE(v2_got30() && hw[2].act30);
+}
+static void rt_pause(void)
+{
+    PRE(sched_vm_pause(&vm[2]) == 0);
+    run(2, v2_quiesced);
+    run(3, v2_quiesced);
+    PRE(v2_quiesced());
+}
+static void case_rt_cntp(void)
+{
+    start_rt30(1);
+    takes30("asleep");
+    takes30("asleep again");
+}
+static void case_rt_cntp_level(void)        /* a level: again after the EOI, once each */
+{
+    start_rt30(1);
+    high30 = 3;
+    cntp(1, 0);
+    had30(4, "left due by three handlers");
+    end30 = 3;                              /* a handler that sets IMASK */
+    takes30("masked by its handler");
+    cntp(3, 0);
+    had30(0, "due with IMASK set");
+    cntp(1, 0);
+    had30(1, "due, IMASK cleared");
+}
+static void case_rt_cntp_off(void)          /* gone while disabled: not taken later */
+{
+    start_rt30(1);
+    v2_wr(GR(ICENABLER0), B30);
+    cntp(1, 0);
+    had30(0, "due, PPI 30 disabled");
+    cntp(0, 0);
+    v2_wr(GR(ISENABLER0), B30);
+    had30(0, "gone while PPI 30 was disabled");
+    takes30("once PPI 30 is enabled again");
+}
+/* The guest takes back what is listed: as a GIC may, it still gets one, or
+ * none; the next one comes. By ICPENDR0 none, or one more if still due. */
+static void case_rt_cntp_disarmed(void)
+{
+    start_rt30(1);
+    for (u32 ctl = 0; ctl < 4U; ctl += 3U) {
+        listed30();
+        R(2, CNTP_CTL) = ctl;
+        to_wfi();
+        CK(41, got30[SV(V2)] <= 1U, VN ": %u interrupts of a CNTP disarmed", VA(V2), got30[SV(V2)]);
+        takes30("after one disarmed while listed");
+    }
+    listed30();
+    R(2, CNTP_CTL) = 0;
+    v2_wr(GR(ICPENDR0), B30);
+    had30(0, "disarmed, ICPENDR0");
+    listed30();
+    v2_wr(GR(ICPENDR0), B30);
+    had30(1, "still due after ICPENDR0");
+    in_handler30();
+    v2_wr(GR(ICACTIVER0), B30);
+    mv[SV(V2)].act = 0;
+    got30[SV(V2)] = 0;
+    takes30("after ICACTIVER0 in its handler");
+}
+/* With PPI 27, the PMU's and five SPIs: more than the list holds. PPI 30 at
+ * each place among them, the first to come (evicted) or the last. */
+static void case_rt_cntp_full(void)
+{
+    const u32 spi = SPI(&vm[2]);
+    const u16 other[] = { BOARD_PMU_IRQ, (u16)(spi + 4U), (u16)spi, T27, (u16)(spi + 3U), (u16)(spi + 1U),
+                          (u16)(spi + 2U) };
+    const u32 n = sizeof(other) / sizeof(other[0]);
+    u32 pr[128 / 4] = { 0 };
+
+    start_pmu();
+    v2_wr(GR(ISENABLER0), B30);
+    for (u32 i = 0; i < n; i++)
+        pr[other[i] / 4U] |= (0x20U + 0x10U * i) << (8U * (other[i] % 4U));
+    for (u32 k = 0; k < 2U * (n + 1U); k++) {
+        const u32 at = k / 2U, p30 = pr[T30 / 4U] | (0x18U + 0x10U * at) << (8U * (T30 % 4U));
+
+        for (u32 w = 0; w < sizeof(pr) / sizeof(pr[0]); w++)
+            if (pr[w] != 0U || w == T30 / 4U)
+                v2_wr(w < 8U ? GR(IPRIORITYR_BASE) + 4U * w : BOARD_GIC_DIST_BASE + VGICD_IPRIORITYR_BASE + 4U * w,
+                      w == T30 / 4U ? p30 : pr[w]);
+        got30[SV(V2)] = firsts = 0;
+        if (k % 2U == 0U)
+            listed30();
+        for (u32 i = 0; i < 5U; i++)
+            pulse(&vm[2], spi + i);
+        hw[2].ovf23 = true;
+        R(2, CNTV_CVAL) = now;
+        R(2, CNTV_CTL) = 1;
+        mv[SV(V2)].armed = true;
+        steps_of(2, 2000, never);
+        PRE(waits(V2));
+        if (k % 2U != 0U)
+            cntp(1, 0);
+        steps_of(2, 2000, never);
+        had30(1, "with a full list");
+        CK(41, firsts == n + 1U, VN " takes %u different interrupts, not %u", VA(V2), firsts, n + 1U);
+        for (u32 i = 0; i <= n; i++) {
+            u32 id = i == at ? T30 : other[i - (i > at)];
+
+            CK(41, first[i] == id, VN ", PPI 30 number %u of %u by priority: takes %u in place of %u", VA(V2), at,
+               n + 1U, first[i], id);
+        }
+        takes30("after a full list");
+    }
+}
+static void case_rt_cntp_paused(void)
+{
+    start_rt30(1);
+    cntp(1, SOON);
+    to_wfi();
+    rt_pause();
+    now += 2U * SOON;
+    run(2, never);
+    PRE(hw[2].asleep && !v2_got30() && sched_vm_resume(&vm[2]) == 0);
+    rt_pause();                             /* again, before it was back in its guest or just after */
+    PRE(!v2_got30() && sched_vm_resume(&vm[2]) == 0);
+    had30(1, "due in a pause");
+    takes30("after the pause");
+    listed30();
+    rt_pause();
+    run(2, never);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    had30(1, "listed before a pause");
+    in_handler30();
+    rt_pause();
+    run(2, never);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    had30(1, "in its handler at a pause");
+    takes30("after a pause in its handler");
+}
+/* asleep in EL2, its VM paused: a resume does not wake it, the timer must */
+static void case_rt_cntp_suspended(void)
+{
+    start_rt30(1);
+    for (u32 i = 0; i < 3U; i++) {
+        cntp(1, SOON);
+        got30[SV(V2)] = 0;
+        todo[SV(V2)] = TD_SUSPEND;
+        run(2, v2_blocked);
+        PRE(v2_blocked());
+        if (i != 0U)
+            rt_pause();
+        run(2, never);
+        PRE(i != 2U || sched_vm_resume(&vm[2]) == 0);
+        PRE(v2_blocked() && hw[2].asleep);
+        now += 2U * SOON;
+        run(2, never);
+        PRE(i != 1U || sched_vm_resume(&vm[2]) == 0);
+        had30(1, i == 0U ? "due in CPU_SUSPEND" : i == 1U ? "due in CPU_SUSPEND and a pause" :
+                 "due in CPU_SUSPEND after a pause");
+    }
+}
+/* due while still in Group 0, which holds it back; then made Group 1, by itself
+ * or by a sibling while it sleeps */
+static void rt_grouped(u32 ppi, bool sibling)
+{
+    const u32 *n = ppi == T30 ? &got30[SV(V2)] : &got23[SV(V2)];
+
+    rt_pmu = ppi == BOARD_PMU_IRQ;
+    start_rt(sibling ? 2 : 1);
+    v2_wr(GR(IGROUPR0), ~(1U << ppi));
+    v2_wr(GR(ISENABLER0), 1U << ppi);
+    if (ppi == T30)
+        cntp(1, 0);
+    else
+        hw[2].ovf23 = true;
+    got30[SV(V2)] = got23[SV(V2)] = 0;
+    to_wfi();
+    PRE(*n == 0U && (V2->arch.spi_pend[0] & (1ULL << ppi)) != 0ULL);
+    if (sibling)
+        v21_wr(GR(IGROUPR0), ~0U);
+    else
+        v2_wr(GR(IGROUPR0), ~0U);
+    to_wfi();
+    CK(41, *n == 1U && (ppi == T30 ? !hw[2].act30 : !hw[2].act23), VN ", PPI %u due in Group 0, made Group 1: %u interrupts%s",
+       VA(V2), ppi, *n, hw[2].act30 || hw[2].act23 ? ", left Active" : "");
+}
+static void case_rt_cntp_group(void) { rt_grouped(T30, false); }
+static void case_rt_cntp_group_sib(void) { rt_grouped(T30, true); }
+static void case_rt_pmu_group(void) { rt_grouped(BOARD_PMU_IRQ, true); }
+/* pended by hand, its timer off: only PPI 30's handler can wake it */
+static void case_rt_cntp_hand(void)
+{
+    start_rt30(1);
+    got30[SV(V2)] = 0;
+    todo[SV(V2)] = TD_SUSPEND;
+    run(2, v2_blocked);
+    PRE(v2_blocked());
+    rt_pause();
+    hw[2].pend30 = true;
+    run(2, never);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    had30(1, "pended by hand in a pause, CPU_SUSPEND");
+}
+/* due at each step of the pCPU's way into a pause, or out of one */
+static void case_rt_cntp_pause_race(void)
+{
+    start_rt30(1);
+    for (u32 out = 0; out < 2U; out++) {
+        bool past = false;
+
+        for (u32 n = 1; !past; n++) {
+            PRE(n < 1000U);
+            cntp(1, SOON);
+            to_wfi();
+            if (out != 0U) {
+                rt_pause();
+                run(2, never);
+                PRE(sched_vm_resume(&vm[2]) == 0);
+            } else {
+                PRE(sched_vm_pause(&vm[2]) == 0);
+            }
+            crossing = true;                /* it may hold a lock */
+            steps_of(2, n, never);
+            past = hw[2].asleep;
+            now += 2U * SOON;
+            if (out == 0U) {
+                run(2, v2_quiesced);
+                PRE(v2_quiesced() && sched_vm_resume(&vm[2]) == 0);
+            }
+            crossing = false;
+            had30(1, out != 0U ? "due in a switch-in" : "due while the pause is confirmed");
+        }
+    }
+}
+static bool v21_ran(void) { return in_guest(3, V21) && todo[SV(V21)] == TD_RUN; }
+static void to_off(void)
+{
+    run(2, v2_off);
+    run(2, never);
+    PRE(v2_off() && hw[2].asleep);
+}
+static void on_again(void)                  /* by vCPU 2.1; pCPU2 has not looked yet */
+{
+    cpu_on_0 = true;
+    todo[SV(V21)] = TD_CPU_ON;
+    run(3, v21_ran);
+    cpu_on_0 = false;
+    PRE(v21_ran() && V2->state == VCPU_ON_PENDING);
+    todo[SV(V21)] = TD_HOLD;
+}
+static void case_rt_cntp_cpu_off(void)      /* its timer, left on, comes due while it is OFF */
+{
+    start_rt30(2);
+    for (u32 in = 0; in < 2U; in++) {       /* in the handler of one, or not */
+        if (in != 0U)
+            in_handler30();
+        else
+            rouse();
+        todo[SV(V2)] = TD_OFF_NOW;
+        to_off();
+        R(2, CNTP_CVAL) = now;
+        R(2, CNTP_CTL) = 1;
+        run(2, never);                      /* a storm fails check 39 */
+        PRE(hw[2].asleep);
+        on_again();
+        got30[SV(V2)] = 0;
+        run(2, v2_up);
+        PRE(v2_up());
+        had30(0, "of its last life");
+        takes30("after a CPU_OFF");
+    }
+}
+static void case_rt_cntp_reset(void)
+{
+    start_rt30(1);
+    in_handler30();
+    rt_pause();
+    R(2, CNTP_CTL) = 1;                     /* due all the time */
+    PRE(vm_reset(&vm[2]) == VM_LC_OK);
+    run(2, never);
+    PRE(hw[2].asleep && sched_vm_start(&vm[2]) == VM_LC_OK);
+    got30[SV(V2)] = 0;
+    run(2, v2_up);
+    PRE(v2_up());
+    cntp(1, 0);
+    had30(0, "due after a reset, PPI 30 not enabled yet");
+    cntp(0, 0);
+    v2_wr(GR(ISENABLER0), B30);
+    had30(0, "of its last boot");
+    takes30("after a reset in its handler");
+}
+static void v3_enables30(void)
+{
+    wr_at = GR(ISENABLER0);
+    wr_val = B30;
+    todo[SV(V3)] = TD_WR;
+    run(2, v3_wrote);
+    PRE(v3_wrote());
+}
+/* VM2 destroyed with PPI 30 Active, or only enabled; then VM3, not
+ * real-time, its own CNTP due, and VM2 once more */
+static void rt_cntp_next(bool active)
+{
+    start_rt30(1);
+    if (active)
+        in_handler30();
+    else
+        takes30("asleep");
+    rt_pause();
+    PRE(vm_destroy(&vm[2]) == VM_LC_OK);
+    start_on(&vm[3], 2);
+    run(2, v3_up);
+    PRE(v3_up());
+    v3_enables30();
+    R(2, CNTP_CVAL) = now;
+    R(2, CNTP_CTL) = 1;
+    acks = 0;
+    steps_of(2, 2000, never);
+    todo[SV(V3)] = TD_RUN;
+    steps_of(2, 2000, never);
+    CK(44, got30[SV(V3)] == 0U && !waits(V3), VN ", not real-time, gets a CNTP interrupt", VA(V3));
+    CK(60, acks <= 1U, "%u interrupts of a PPI 30 nobody on pCPU2 owns", acks);
+    bool en = hw[2].en30;
+
+    hw[2].en30 = false;
+    v3_enables30();
+    CK(60, !hw[2].en30, VN ", not real-time, enables the physical PPI 30", VA(V3));
+    hw[2].en30 = en;
+    PRE(sched_vm_pause(&vm[3]) == 0);
+    run(2, never);
+    PRE(quiesced(&vm[3]) && vm_destroy(&vm[3]) == VM_LC_OK);
+    start_rt30(1);
+    got30[SV(V2)] = 0;
+    had30(0, "of the pCPU's last VMs");
+    takes30("after them");
+}
+static void case_rt_cntp_next(void) { rt_cntp_next(true); }
+static void case_rt_cntp_left(void) { rt_cntp_next(false); }
+/* asleep in a WFI EL2 does not see: a sibling enables or disables PPI 30 */
+static void case_rt_cntp_asleep(void)
+{
+    start_rt(2);
+    cntp(1, SOON);
+    to_wfi();
+    now += 2U * SOON;
+    had30(0, "due, PPI 30 never enabled");
+    v21_wr(GR(ISENABLER0), B30);
+    had30(1, "due, PPI 30 enabled by a sibling");
+    cntp(1, SOON);
+    to_wfi();
+    v21_wr(GR(ICENABLER0), B30);
+    now += 2U * SOON;
+    had30(0, "due, PPI 30 disabled by a sibling");
+    R(2, CNTP_CTL) = 0;
+    v21_wr(GR(ISENABLER0), B30);
+    had30(0, "gone, PPI 30 enabled again by a sibling");
+    takes30("after that");
+}
+/* A sibling's write at each step of pCPU2's way through a switch-in, a
+ * CPU_ON, or vCPU 2.0's own write of the opposite: the physical enable ends
+ * up as the frame says. */
+static bool v2_left(void) { return !v2_in_guest(); }
+enum way { RESUME, LOAD, OWN };
+static void follows(enum way way, bool on)
+{
+    static const char *const name[] = { "a switch-in", "a CPU_ON", "its own write" };
+    const u64 set = GR(ISENABLER0), clr = GR(ICENABLER0);
+    u32 n;
+    bool past = false;
+
+    for (n = 1; !past; n++) {
+        PRE(n < 1000U);
+        if (way == LOAD) {
+            todo[SV(V2)] = TD_OFF;
+            to_off();
+        }
+        v21_wr(on ? clr : set, B30);
+        if (way == RESUME) {
+            rt_pause();
+            PRE(sched_vm_resume(&vm[2]) == 0);
+            run(3, v21_on3);
+            PRE(v21_on3());
+        } else if (way == LOAD) {
+            on_again();
+        } else {
+            wr_at = on ? clr : set;
+            wr_val = B30;
+            todo[SV(V2)] = TD_WR;
+            run(2, v2_left);                /* it has read wr_at */
+        }
+        crossing = true;
+        steps_of(2, n, way == OWN ? v2_wrote : v2_in_guest);
+        past = way == OWN ? v2_wrote() : v2_in_guest();
+        v21_wr(on ? set : clr, B30);
+        run(2, way == OWN ? v2_wrote : v2_up);
+        crossing = false;
+        PRE(v2_up());
+        todo[SV(V2)] = TD_HOLD;
+        CK(41, hw[2].en30 == ((vm[2].arch.vgicr[0].isenabler0 & B30) != 0U),
+           "PPI 30 of " VN " %s by a sibling %u steps into %s: the physical one is %s, the frame's is not", VA(V2),
+           on ? "enabled" : "disabled", n, name[way], hw[2].en30 ? "enabled" : "disabled");
+    }
+    PRE(n > 5U);
+}
+static void case_rt_cntp_resume(void) { start_rt(2); follows(RESUME, true); follows(RESUME, false); }
+static void case_rt_cntp_load(void) { start_rt(2); follows(LOAD, true); }
+static void case_rt_cntp_own(void) { start_rt(2); follows(OWN, true); follows(OWN, false); }
+/* Taken by EL2, and at each step of that disabled by a sibling, then enabled
+ * again: one interrupt, neither lost nor doubled, or, disarmed meanwhile, at
+ * the most one. */
+static void case_rt_cntp_take_race(void)
+{
+    start_rt30(2);
+    for (u32 gone = 0; gone < 2U; gone++) {
+        bool past = false;
+
+        for (u32 n = 0; !past; n++) {
+            PRE(n < 1000U);
+            cntp(1, SOON);
+            got30[SV(V2)] = 0;
+            to_wfi();
+            now += 2U * SOON;
+            crossing = true;
+            steps_of(2, n, v2_got30);
+            past = v2_got30();
+            v21_wr(GR(ICENABLER0), B30);
+            steps_of(2, 200, never);
+            if (gone != 0U && !v2_got30())
+                R(2, CNTP_CTL) = 0;
+            v21_wr(GR(ISENABLER0), B30);
+            crossing = false;
+            to_wfi();
+            CK(41, got30[SV(V2)] == 1U || (gone != 0U && got30[SV(V2)] == 0U),
+               VN ": %u CNTP interrupts, PPI 30 off and on by a sibling %u steps into its delivery%s", VA(V2),
+               got30[SV(V2)], n, gone != 0U ? ", disarmed" : "");
+            takes30("after that");
+        }
+    }
+}
+
 /* ---- a passed-through function's MSIs. VM3's vCPU runs on pCPU2, whose
  * vCPU 2.0 the function's vector 0 (LPI n = FN0, event 0) goes to. Each MSI
  * EL2 takes meanwhile is VM3's time: one for each time VM2 leaves the pCPU,
@@ -4912,6 +5505,27 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "steal: rerouted before its EOI", case_steal_inside },
     { "steal: PPI 27 of a sibling", case_steal_ppi },
     { "CNTP, its PPI enabled late", case_cntp_late },
+    { "real-time CNTP: asleep, twice", case_rt_cntp },
+    { "real-time CNTP: due at its EOI, IMASK", case_rt_cntp_level },
+    { "real-time CNTP: gone while disabled", case_rt_cntp_off },
+    { "real-time CNTP: disarmed while listed", case_rt_cntp_disarmed },
+    { "real-time CNTP: a full list", case_rt_cntp_full },
+    { "real-time CNTP: paused", case_rt_cntp_paused },
+    { "real-time CNTP: CPU_SUSPEND and a pause", case_rt_cntp_suspended },
+    { "real-time CNTP: pended by hand in a pause", case_rt_cntp_hand },
+    { "real-time CNTP: due in Group 0, then Group 1", case_rt_cntp_group },
+    { "real-time CNTP: due in Group 0, a sibling makes it Group 1", case_rt_cntp_group_sib },
+    { "PMU overflow in Group 0, a sibling makes it Group 1", case_rt_pmu_group },
+    { "real-time CNTP: due at each step of a pause", case_rt_cntp_pause_race },
+    { "real-time CNTP: due while OFF", case_rt_cntp_cpu_off },
+    { "real-time CNTP: reset in its handler", case_rt_cntp_reset },
+    { "real-time CNTP: the pCPU's next VMs", case_rt_cntp_next },
+    { "real-time CNTP: PPI 30 left enabled", case_rt_cntp_left },
+    { "real-time CNTP: enabled by a sibling while asleep", case_rt_cntp_asleep },
+    { "real-time CNTP: a sibling's write in a switch-in", case_rt_cntp_resume },
+    { "real-time CNTP: a sibling's write in a CPU_ON", case_rt_cntp_load },
+    { "real-time CNTP: a sibling's write in its own", case_rt_cntp_own },
+    { "real-time CNTP: off and on by a sibling in its delivery", case_rt_cntp_take_race },
     { "line cleared across a switch-in", case_hold_switch_in },
     { "line rerouted across a switch-in", case_hold_route_in },
     { "line of a vCPU asleep", case_hold_asleep },
