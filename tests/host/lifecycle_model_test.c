@@ -3,11 +3,13 @@
  * through the real run loop, on five pCPUs, against a model of what PSCI, the
  * GIC and the lifecycle ADRs promise. Linked, not copied: the scheduler, the
  * lifecycle, vPSCI, the timer queue, the vtimer, the watchdog, the virq core,
- * the EL2 interrupt handler, the whole vGIC, arm64's vCPU save and restore
- * (guest/vm.c) and handle_wfx (cut out of vmexit.c by the Makefile). The
- * hardware is a register file by name, one per pCPU, and the physical GIC's
- * two levels that matter: PPI 27 (its Active state) and the maintenance PPI,
- * worked out of the live list registers.
+ * the EL2 interrupt handler, the whole vGIC with its virtual ITS, the
+ * passthrough table, arm64's vCPU save and restore (guest/vm.c) and
+ * handle_wfx (cut out of vmexit.c by the Makefile). The hardware is a
+ * register file by name, one per pCPU, and of the physical GIC PPI 27 and 23,
+ * the maintenance PPI (worked out of the live list registers), six
+ * passed-through SPIs and the LPIs of a passed-through function, whose
+ * physical ITS is a table of slots (gic_its.c: gic_its_test, QEMU).
  *
  * Every pCPU is a coroutine on one thread. lifecycle/hook.h lets the seed
  * switch at each atomic access and lock, so a run is its seed's alone:
@@ -29,7 +31,17 @@
  *   8 a pCPU gets something done between two interrupts;
  *   9 an interrupt a guest takes was sent to this boot of it;
  *  10 no vCPU enters its guest over an interrupt whose kick is spent, and
- *     none sleeps or runs on past one that nobody is about to bring it.
+ *     none sleeps or runs on past one that nobody is about to bring it;
+ *  11 a passed-through line reaches the guest it is bound to, once for each
+ *     time EL2 took it, and no guest deactivates another's; once quiet it is
+ *     enabled and not Active, and disabled if it is nobody's;
+ *  12 an LPI reaches the vCPU its ITS commands say, no more often than sent
+ *     in this boot, and not once it is disabled and the INV done.
+ *
+ * Accepted (the specs spi-ack-owner, passthrough-release-gaps): an interrupt
+ * EL2 took before a line or a vector changed hands may arrive once at its old
+ * or new owner; MOVI, CLEAR and DISCARD leave a listed copy, and an SPI
+ * listed before its reroute ends on its old target.
  *
  * LIFE_SEED (first), LIFE_SEEDS (how many), LIFE_STEPS (each); LIFE_CASES=0
  * leaves the directed cases out, LIFE_MASK=<bit per CK id> a check. */
@@ -63,6 +75,10 @@
 #include "gic_v3.h"
 #include "fp.h"
 #include "vpsci.h"
+#include "vgic_its.h"
+#include <gic_its.h>
+#include <ptdev.h>
+#include <irq_owner.h>
 #include <arch/sysreg.h>
 #include LIFE_WFX                           /* handle_wfx, the product's text */
 #undef asm
@@ -103,7 +119,7 @@ static struct hw {
     struct vcpu *res;                       /* whose registers these are */
     u32 kick;
     bool act27, pend27, en27;               /* PPI 27 at the GIC */
-    bool act23, en23, ovf23;                /* PPI 23, and the PMU's level */
+    bool act23, en23, pend23, ovf23;        /* PPI 23, and the PMU's level */
     bool in_guest, in_run, asleep;
     u32 acked;                              /* the last interrupt EL2 took */
     u32 storm, off_ops, rpr;
@@ -127,6 +143,48 @@ static u8 ram[3 * 4096] __attribute__((aligned(4096)));  /* VM1's */
 #define IMG_LEN 512U
 static u8 image[IMG_LEN], image_copy[IMG_LEN];
 
+/* the passed-through SPIs, by the same INTID in the guest */
+#define NPL     6U
+#define PL0     40U
+#define PLID(i) (PL0 + (i))
+#define PLBITS  (((1U << NPL) - 1U) << (PL0 - 32U))     /* in GICD register 1 */
+#define LEVEL(i) ((i) < 3U)                 /* the others are edges */
+static struct pl {
+    bool en, act, pend, line;               /* the distributor's; line: a level */
+    u32 cpu;
+    u32 taking;                             /* pCPUs between its acknowledge and its priority drop */
+    u32 vm, next;                           /* bound to, being bound to (0: none) */
+    u32 last;                               /* bound to before */
+    bool owed;                              /* an edge its guest has not taken */
+    u32 avail[NR_VMS];                      /* taken by EL2, not yet by that guest */
+} pl[NPL];
+/* the physical ITS: PTDEV_MSI_MAX slots, and the LPIs it made pending */
+static struct { bool used; u16 dev; u32 ev, cpu, vm, taking; } sl[PTDEV_MSI_MAX];
+static u64 lpend[NR_CPUS];
+/* the passed-through function, a VM's at a time */
+static struct { u32 vm, busy; bool armed; } fn;     /* busy: in its owner's traps; armed: it may send */
+
+/* A VM's LPIs: events 0-5 of its device model's device, 0-3 of the
+ * function. Its guest's tables, in RAM VM2 and VM3 have for that. */
+#define NLPI    10U
+#define NEMU    6U
+#define DEV_EMU 5U
+#define DEV_PT  0x10U
+#define LDEV(n) ((n) < NEMU ? DEV_EMU : DEV_PT)
+#define LEV(n)  ((n) < NEMU ? (n) : (n) - NEMU)
+#define LPI(n)  (VGIC_LPI_BASE + 3U * (n))  /* all in the first word of the pending sets */
+#define DOORBELL (BOARD_GIC_ITS_BASE + GITS_TRANSLATER)
+#define GRAM    0x40000000ULL
+#define GRAM_SZ 0x10000U
+#define G_DEV   0x1000U
+#define G_COLL  0x2000U
+#define G_CMDQ  0x3000U                     /* one page: 128 commands */
+#define G_PROP  0x4000U
+#define G_ITT   0x8000U
+static u8 gram[NR_VMS][GRAM_SZ] __attribute__((aligned(65536)));
+static bool mapped[NR_VMS];                 /* it has Stage-2 tables */
+static bool hush;                           /* no yield: see stage2_gpa2hpa */
+
 /* ---- the model --------------------------------------------------------- */
 static struct mv {
     u64 tok, gpr;           /* what its guest last left in its registers */
@@ -141,11 +199,17 @@ static struct mv {
     u32 outs[NR_CPUS];      /* and what each pCPU's must reach */
 } mv[NV];
 static struct { u32 gen, spi_sent, spi_owed; bool ram_clean; } mm[NR_VMS];
+/* an LPI as its guest set it up. open: a command on it is under way; en, off:
+ * what the last INV done made of it, both clear in between */
+static struct lpim { bool map, owed, en, off; u32 col, avail, takes, clr, open; } lp[NR_VMS][NLPI];
+static u32 late[NR_VMS][NLPI];              /* a message EL2 took from a slot since freed */
+/* its ITS driver's lock and state */
+static struct { bool busy, up, coll[VCPUS_PER_VM]; } its[NR_VMS];
 #define NCALL 4096U
 static struct oncall { struct vcpu *t; u32 gen; bool used, done; u64 ret; } calls[NCALL];
 static u32 ncall = 1;
 
-static u32 me, den = 4, hot, wdt_mode, move_w, svc_gap = 200;
+static u32 me, den = 4, hot, wdt_mode, move_w, svc_gap = 200, gic_w = 14;
 static bool calm;                           /* the operators only keep VMs going */
 static bool pair;                           /* VM2 real-time on pCPU2-3, the others on 4 */
 static u64 now, steps, rng, uniq, seed, max_steps, mask;
@@ -156,18 +220,25 @@ static const char *what = "random";         /* the case, for the messages */
 static bool (*until)(void);                 /* directed: stop once it holds, */
 static u64 until_step;                      /* or at this step */
 enum todo { TD_RUN, TD_WFI, TD_IDLE, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD, TD_CPU_ON,
-            TD_PEND_WFI, TD_PEND_SUSPEND, TD_PEND_ACTIVE, TD_PEND_MASKED };  /* PPI 27 by hand, in its handler */
+            TD_OFF_NOW,                     /* CPU_OFF, whatever it is servicing */
+            TD_PEND_WFI, TD_PEND_SUSPEND, TD_PEND_ACTIVE, TD_PEND_MASKED,   /* PPI 27 by hand, in its handler */
+            TD_PEND_EOI, TD_PEND_EOI23 };   /* PPI 27, 23: pended so and ended, no more */
 static enum todo todo[NV];
-static u32 got[NV], got27[NV];              /* directed: SPIs taken, by bit; timer interrupts */
+static u32 got[NV], got27[NV], got23[NV];   /* directed: SPIs taken, by bit; timer and PMU interrupts */
+static u32 gotl[NV];                        /* LPIs, by bit */
 
 enum cov { C_LOAD, C_CPU_ON, C_REFUSED, C_ON_PENDING, C_ALREADY, C_REBOOT, C_DM_RESET, C_RELAUNCH,
            C_MOVED, C_WAKE_TIMER, C_BLOCK, C_WFI, C_SUSPEND, C_CPU_OFF, C_STOP, C_SGI,
-           C_SPI, C_TIMER, C_MAINT, C_IDLE_PPI, C_WDT, C_IO, C_HAND, C_OVF, C_SETTLED, C_NR };
+           C_SPI, C_TIMER, C_MAINT, C_IDLE_PPI, C_WDT, C_IO, C_HAND, C_OVF, C_SETTLED,
+           C_MSI, C_MSI_NO, C_LPI, C_PLPI, C_CMD, C_BIND, C_BUSY, C_RELEASE, C_LINE, C_LINE_TAKEN,
+           C_REROUTE, C_NEW_VM, C_UIE, C_FULL, C_NR };
 static const char *const cov_name[C_NR] = {
     "loads", "CPU_ON", "refused", "ON_PENDING", "ALREADY_ON", "reboots", "DM resets", "relaunches",
     "moved", "timer wakes", "blocks", "trapped WFIs", "suspends", "CPU_OFF", "guest stops", "SGIs",
     "SPIs", "timer PPIs", "maintenance", "PPIs with no vCPU", "watchdog", "I/O", "hand-pended timers slept on",
-    "PMU overflows", "settled" };
+    "PMU overflows", "settled", "MSIs", "refused MSIs", "LPIs taken", "physical LPIs", "ITS commands",
+    "lines bound", "lines busy", "lines released", "line interrupts", "lines taken", "reroutes",
+    "lines to another VM", "underflows", "lists full of lines" };
 static u64 *cov;                            /* shared with the parent */
 #define COV(c) (cov[c]++)
 
@@ -188,7 +259,18 @@ static void dump(void)
             printf(" [%u on pCPU%u state %u leaving %u]", j, vm[i].config->vcpu_pcpu[j],
                    (unsigned)vm[i].vcpu[j].state, vm[i].vcpu[j].leaving);
         printf(" SPIs owed %x\n", mm[i].spi_owed);
+        for (u32 j = 0; j < vm[i].config->nr_vcpus; j++) {
+            const struct vcpu *v = &vm[i].vcpu[j];
+
+            printf("    %u: saved list %lx %lx %lx %lx, pending SPIs %lx %lx SGIs %x LPIs %lx, in service %d\n", j,
+                   v->arch.ich_lr[0], v->arch.ich_lr[1], v->arch.ich_lr[2], v->arch.ich_lr[3], v->arch.spi_pend[0],
+                   v->arch.spi_pend[1], v->arch.sgi_pending, vm[i].arch.its.lpi_pend[j][0], (int)mv[SV(v)].act - 1);
+        }
     }
+    for (u32 i = 0; i < NPL; i++)
+        printf("  SPI %u: VM%u's, to pCPU%u%s%s%s%s%s\n", PLID(i), pl[i].vm, pl[i].cpu, pl[i].en ? ", enabled" : "",
+               pl[i].act ? ", Active" : "", pl[i].pend ? ", pending" : "", pl[i].line ? ", high" : "",
+               pl[i].owed ? ", owed" : "");
     for (u32 p = NG; p < NR_CPUS; p++)
         printf("  pCPU%u holds %d, current %d%s%s%s\n", p, hw[p].res != NULL ? (int)SV(hw[p].res) : -1,
                percpu[p].cur_vcpu != NULL ? (int)SV(percpu[p].cur_vcpu) : -1,
@@ -224,7 +306,17 @@ static bool quiesced(const struct vm *m)    /* vm_pause_query, without its yield
 static bool line23(u32 p);
 static bool line27(u32 p);
 static bool line_maint(u32 p);
-/* An SGI, a PPI or an SPI its guest could take waits in v's pending sets, in
+static u32 lpi_bit(u32 n) { return 1U << (LPI(n) - VGIC_LPI_BASE); }
+static bool lpi_waits(const struct vcpu *v)
+{
+    const struct vits *t = &v->owner->arch.its;
+
+    for (u32 n = 0; vits_present(v->owner) && t->lpi_pend[v->vcpu_idx][0] != 0U && n < NLPI; n++)
+        if ((t->lpi_pend[v->vcpu_idx][0] & lpi_bit(n)) != 0U && (t->lpi_cfg[LPI(n) - VGIC_LPI_BASE] & 1U) != 0U)
+            return true;
+    return false;
+}
+/* An SGI, a PPI, an SPI or an LPI its guest could take waits in v's pending sets, in
  * no list register. */
 static bool waits(const struct vcpu *v)
 {
@@ -232,7 +324,8 @@ static bool waits(const struct vcpu *v)
     u32 w = SPI(m) / 32U, r = m->arch.vgicr[v->vcpu_idx].isenabler0 & m->arch.vgicr[v->vcpu_idx].igroupr0;
 
     return (m->arch.vgicd.ctlr & 2U) != 0U &&
-           (((v->arch.sgi_pending | (u32)v->arch.spi_pend[0]) & r) != 0U ||
+           (lpi_waits(v) || ((v->arch.sgi_pending | (u32)v->arch.spi_pend[0]) & r) != 0U ||
+            ((u32)(v->arch.spi_pend[0] >> 32) & m->arch.vgicd.enabled[1] & m->arch.vgicd.igroupr[1]) != 0U ||
             ((u32)(v->arch.spi_pend[w / 2U] >> (32U * (w % 2U))) &
              m->arch.vgicd.enabled[w] & m->arch.vgicd.igroupr[w]) != 0U);
 }
@@ -317,10 +410,20 @@ static bool line_maint(u32 p)
     return eoi || ((R(p, ICH_HCR) & ICH_HCR_EL2_UIE) != 0U && valid <= 1U);
 }
 static bool line_hyp(u32 p) { return (R(p, CNTHP_CTL) & 1U) != 0U && now >= R(p, CNTHP_CVAL); }
-static bool line23(u32 p) { return hw[p].ovf23 && hw[p].en23 && !hw[p].act23; }
+static bool line23(u32 p) { return (hw[p].ovf23 || hw[p].pend23) && hw[p].en23 && !hw[p].act23; }
+static u32 line_spi(u32 p)                  /* which passed-through one; NPL: none */
+{
+    u32 i;
+
+    for (i = 0; i < NPL; i++)
+        if (pl[i].en && !pl[i].act && pl[i].cpu == p && (pl[i].pend || pl[i].line))
+            break;
+    return i;
+}
 static bool irq(u32 p)
 {
-    return hw[p].kick != 0U || line23(p) || line_maint(p) || line_hyp(p) || line27(p);
+    return hw[p].kick != 0U || line23(p) || line_maint(p) || line_hyp(p) || line27(p) ||
+           line_spi(p) != NPL || lpend[p] != 0U;
 }
 static bool can(u32 p) { return !hw[p].asleep || irq(p); }
 
@@ -351,14 +454,14 @@ static void tick(void)
 {
     steps++;
     now++;
-    if (until == NULL && steps % 16U == 0U)
+    if (until == NULL && steps % 64U == 0U)
         lost_wakes();
     if (settle)
         CK(37, steps - settle_at < 200000U, "the machine never settles");
 }
 void life_yield(void)
 {
-    if (!running)
+    if (!running || hush)
         return;
     tick();
     if (until != NULL) {
@@ -372,6 +475,7 @@ void life_spin(void)
 {
     if (!running)
         return;
+    hush = false;
     tick();
     CK(38, until == NULL, "a pCPU waits for a lock nobody gives back");
     switch_any(true);
@@ -458,7 +562,10 @@ int  stage2_init(struct vm *m)
 {
     /* a boot out of the kept image: vm_restart put the RAM back */
     mm[m->id].ram_clean = m->scrub_left != 0U;
-    return m->id != 1U && rnd(30) == 0U && until == NULL ? -1 : 0;    /* no memory */
+    if (m->id != 1U && rnd(30) == 0U && until == NULL)
+        return -1;                          /* no memory */
+    mapped[m->id] = true;
+    return 0;
 }
 static void nobody_in(const struct vm *m, const char *w)
 {
@@ -466,25 +573,51 @@ static void nobody_in(const struct vm *m, const char *w)
         CK(30, !(hw[p].in_guest && hw[p].res->owner == m),
            VN " is still in its guest on pCPU%u at its VM's %s", VA(hw[p].res), p, w);
 }
-void stage2_destroy(struct vm *m) { nobody_in(m, "destroy"); }
+void stage2_destroy(struct vm *m)
+{
+    nobody_in(m, "destroy");
+    mapped[m->id] = false;
+}
 u64 stage2_fwb_attr;
 
-static u32 ack(void)        /* EL2 gave all of them one priority: lowest INTID first */
+static u32 ack_spi(void)
+{
+    u32 i = line_spi(me);
+    struct pl *q = &pl[i % NPL];
+    u32 to_vm = q->vm != 0U ? q->vm : q->next;
+
+    COV(C_LINE);
+    q->act = true;
+    q->pend = false;
+    q->taking++;
+    if (to_vm != 0U)
+        q->avail[to_vm]++;
+    return PLID(i);
+}
+/* EL2 gave all of them one priority: lowest INTID first, but that the GIC
+ * may take a passed-through SPI before the timer */
+static u32 flood;                           /* a pCPU kicked again and again, 0: none */
+static u32 ack(void)
 {
     if (hw[me].kick != 0U) {
-        hw[me].kick = 0;
+        hw[me].kick = me == flood;
         return BOARD_KICK_SGI;
     }
     if (line23(me)) {
         hw[me].act23 = true;
+        hw[me].pend23 = false;
         return BOARD_PMU_IRQ;
     }
     if (line_maint(me)) {
         COV(C_MAINT);
+        if ((R(me, ICH_HCR) & ICH_HCR_EL2_UIE) != 0U)
+            COV(C_UIE);
         return BOARD_VGIC_MAINT_IRQ;
     }
     if (line_hyp(me))
         return BOARD_HYP_TIMER_IRQ;
+    if (line_spi(me) != NPL && rnd(2) != 0U)
+        return ack_spi();
     if (line27(me)) {
         COV(C_TIMER);
         if (percpu[me].cur_vcpu == NULL)
@@ -492,6 +625,16 @@ static u32 ack(void)        /* EL2 gave all of them one priority: lowest INTID f
         hw[me].act27 = true;
         hw[me].pend27 = false;
         return T27;
+    }
+    if (line_spi(me) != NPL)
+        return ack_spi();
+    if (lpend[me] != 0U) {
+        u32 k = (u32)__builtin_ctzll(lpend[me]);
+
+        COV(C_PLPI);
+        lpend[me] &= lpend[me] - 1U;
+        sl[k].taking++;
+        return ITS_LPI_BASE + k;
     }
     return 1023U;
 }
@@ -507,7 +650,19 @@ u32 gic_ack_irq(void)
            percpu[me].idle_window ? "the idle pCPU never gets back to its loop" : "its guest gets no instruction");
     return id;
 }
-void gic_priority_drop(u32 i) { (void)i; hw[me].rpr = 0; }
+static struct pl *pl_of(u32 i)
+{
+    CK(63, i - PL0 < NPL, "SPI %u is not modelled", i);
+    return &pl[(i - PL0) % NPL];
+}
+void gic_priority_drop(u32 i)
+{
+    hw[me].rpr = 0;
+    if (i >= ITS_LPI_BASE)
+        sl[i - ITS_LPI_BASE].taking--;
+    else if (i >= 32U && i < 1020U)
+        pl_of(i)->taking--;
+}
 void gic_ppi_set_active(u32 c, u32 i, bool on)
 {
     if (i == T27)
@@ -515,7 +670,13 @@ void gic_ppi_set_active(u32 c, u32 i, bool on)
     else if (i == BOARD_PMU_IRQ)
         hw[c].act23 = on;
 }
-void gic_deactivate(u32 i) { gic_ppi_set_active(me, i, false); }
+void gic_deactivate(u32 i)
+{
+    if (i >= 32U && i < 1020U)
+        pl_of(i)->act = false;
+    else
+        gic_ppi_set_active(me, i, false);
+}
 void gic_ppi_set_enable(u32 c, u32 i, bool e)
 {
     if (i == T27)
@@ -524,9 +685,16 @@ void gic_ppi_set_enable(u32 c, u32 i, bool e)
         hw[c].en23 = e;
 }
 bool gic_ppi_get_active(u32 c, u32 i) { return i == T27 ? hw[c].act27 : i == BOARD_PMU_IRQ && hw[c].act23; }
-void gic_ppi_set_pending(u32 c, u32 i, bool on) { if (i == T27) hw[c].pend27 = on; }
+void gic_ppi_set_pending(u32 c, u32 i, bool on)
+{
+    if (i == T27)
+        hw[c].pend27 = on;
+    else if (i == BOARD_PMU_IRQ)
+        hw[c].pend23 = on;
+}
 void gic_kick_pcpu(u32 p)
 {
+    hush = false;
     life_yield();
     hw[p].kick = 1;
     for (u32 i = VCPUS_PER_VM; i < NV; i++) {
@@ -536,34 +704,96 @@ void gic_kick_pcpu(u32 p)
     }
 }
 void cpu_arch_kick(u32 p) { gic_kick_pcpu(p); }
-void gic_spi_clear_active(u32 i) { (void)i; }
-void gic_spi_set_pending(u32 i) { (void)i; }
-void gic_spi_clear_pending(u32 i) { (void)i; }
-bool gic_spi_pending(u32 i) { (void)i; return false; }
-void gic_spi_enable(u32 i) { (void)i; }
-void gic_spi_disable(u32 i) { (void)i; }
-void gic_spi_route(u32 i, u32 p) { (void)i; (void)p; }
+void gic_spi_clear_active(u32 i) { life_yield(); pl_of(i)->act = false; }
+void gic_spi_set_pending(u32 i) { life_yield(); pl_of(i)->pend = true; }
+void gic_spi_clear_pending(u32 i) { life_yield(); pl_of(i)->pend = false; }
+bool gic_spi_pending(u32 i) { return pl_of(i)->pend || pl_of(i)->line; }
+void gic_spi_enable(u32 i) { life_yield(); pl_of(i)->en = true; }
+void gic_spi_disable(u32 i) { life_yield(); pl_of(i)->en = false; life_yield(); }
+void gic_spi_route(u32 i, u32 p) { life_yield(); pl_of(i)->cpu = p; }
+void gic_spi_config(u32 i, bool level, u32 p)
+{
+    gic_spi_disable(i);
+    CK(51, level == LEVEL(i - PL0), "SPI %u gets the wrong trigger", i);
+    gic_spi_route(i, p);
+    gic_spi_clear_pending(i);
+    gic_spi_enable(i);
+}
 
-/* ---- what is not linked: devices, passthrough, the board ---------------- */
+/* The physical ITS as slots. A message EL2 took is looked up by its slot
+ * after that: freed meanwhile it is dropped or, copied before, still arrives
+ * once; given to another vector it is that one's. */
+bool gic_its_on(void) { return true; }
+int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)
+{
+    life_yield();
+    if (sl[k].used) {
+        CK(50, sl[k].dev == dev && sl[k].ev == ev && sl[k].vm == fn.vm, "slot %u is another vector's", k);
+        if (((lpend[sl[k].cpu] >> k) & 1U) != 0U) {     /* MOVI takes it along */
+            lpend[sl[k].cpu] &= ~(1ULL << k);
+            lpend[cpu] |= 1ULL << k;
+        }
+        sl[k].cpu = cpu;
+        return 0;
+    }
+    lp[fn.vm][NEMU + ev].avail += sl[k].taking;
+    sl[k].used = true;
+    sl[k].dev = dev;
+    sl[k].ev = ev;
+    sl[k].cpu = cpu;
+    sl[k].vm = fn.vm;
+    return 0;
+}
+void gic_its_unmap(u32 k)
+{
+    life_yield();
+    CK(50, sl[k].used, "slot %u, free, is unmapped", k);
+    late[sl[k].vm][NEMU + sl[k].ev] += sl[k].taking;
+    lp[sl[k].vm][NEMU + sl[k].ev].owed = false;
+    lpend[sl[k].cpu] &= ~(1ULL << k);       /* DISCARD */
+    sl[k].used = false;
+}
+int pt_pci_host_bdf(const struct vm *m, u16 bdf) { return fn.vm == m->id && bdf == DEV_PT ? (int)DEV_PT : -1; }
+
+/* ---- what is not linked: devices, the board ------------------------------ */
 void board_irq_owners_init(void) {}
-int  stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa) { (void)m; (void)gpa; (void)pa; return -1; }
-void ptdev_msi_retarget(struct vm *m) { (void)m; }
+/* Each guest-memory access of the vITS takes a tick and is a chance to
+ * switch, but not in the part of the configuration table that names no LPI in
+ * use, nor in the 8192 stores of what was read there: an INVALL would be most
+ * of a run. */
+int  stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    now += hush;
+    hush = gpa >= GRAM + G_PROP + 32U && gpa < GRAM + G_PROP + VGIC_LPI_NR - 8U;
+    life_yield();
+    if (!mapped[m->id] || gpa < GRAM || gpa >= GRAM + GRAM_SZ)
+        return -1;
+    *pa = (u64)(uintptr_t)gram[m->id] + (gpa - GRAM);
+    return 0;
+}
 void smc_forward(u64 *x, u16 client) { (void)x; (void)client; }
-int  ptdev_msi_irq(u32 k) { (void)k; return -1; }
-bool ptdev_irq(u32 i) { (void)i; return false; }
-void ptdev_eoi(struct vm *m, u32 v) { (void)m; (void)v; }
-void ptdev_reset_vm(struct vm *m) { (void)m; }
-void ptdev_release_vm(struct vm *m) { (void)m; }
-int  ptdev_assign(struct vm *m, u32 p, u32 v, bool l) { (void)m; (void)p; (void)v; (void)l; return 0; }
-void iommu_vm_release(struct vm *m) { (void)m; }
+static void fn_quiet(const struct vm *m)    /* its bus master enable goes */
+{
+    if (fn.vm == m->id)
+        fn.armed = false;
+}
+void iommu_vm_release(struct vm *m) { fn_quiet(m); }
 void vuart_reset(struct vm *m) { (void)m; }
 void vuart_bus_init(void) {}
 void uart_rx_irq_enable(void) {}
 void pt_pci_devices_init(void) {}
 int  pt_pci_vm_assign(struct vm *m) { (void)m; return 0; }
-void pt_pci_vm_release(struct vm *m) { (void)m; }
+void pt_pci_vm_release(struct vm *m) { fn_quiet(m); }
 void pt_mmio_vm_release(struct vm *m) { (void)m; }
-void vm_arch_dev_quiesce(struct vm *m) { nobody_in(m, "reset"); life_yield(); }
+void vm_arch_dev_quiesce(struct vm *m)
+{
+    nobody_in(m, "reset");
+    fn_quiet(m);
+    for (u32 i = 0; i < NPL; i++)
+        if (pl[i].vm == m->id && rnd(2) != 0U)
+            pl[i].line = false;             /* a device reset with it; others keep their line up */
+    life_yield();
+}
 int  printk(const char *f, ...) { (void)f; life_yield(); return 0; }
 void *cpu_arch_map_ram(uintptr_t pa, size_t n) { (void)n; return (void *)pa; }
 void cpu_arch_unmap_ram(void *a, size_t n) { (void)a; (void)n; }
@@ -593,6 +823,33 @@ void __wrap_vcpu_arch_block(struct vcpu *v)
     COV(C_BLOCK);
     owns(v, "saves into");
     __real_vcpu_arch_block(v);
+}
+/* m's guest is gone: of its lines only what EL2 is taking right now may
+ * still arrive in its next one */
+static void lines_end(const struct vm *m)
+{
+    for (u32 i = 0; i < NPL; i++) {
+        pl[i].avail[m->id] = pl[i].taking;
+        if (pl[i].vm == m->id)
+            pl[i].owed = false;
+    }
+}
+void __real_ptdev_reset_vm(struct vm *m);
+void __wrap_ptdev_reset_vm(struct vm *m)
+{
+    __real_ptdev_reset_vm(m);
+    for (u32 i = 0; i < NPL; i++)           /* the rebind drops what came before it */
+        if (pl[i].vm == m->id)
+            pl[i].owed = false;
+}
+void __real_ptdev_release_vm(struct vm *m);
+void __wrap_ptdev_release_vm(struct vm *m)
+{
+    __real_ptdev_release_vm(m);
+    lines_end(m);
+    for (u32 i = 0; i < NPL; i++)
+        if (pl[i].vm == m->id)
+            pl[i].vm = 0;
 }
 /* The live list registers are their pCPU's, which moves into them only what
  * waits for the vCPU bound to it. OFF, it is left alone by vgic_flush. */
@@ -675,6 +932,9 @@ void __wrap_vcpu_arch_destroy(struct vcpu *v)
         nobody_in(m, "teardown");
         mm[m->id].gen++;
         mm[m->id].spi_sent = mm[m->id].spi_owed = 0;
+        lines_end(m);
+        memset(lp[m->id], 0, sizeof(lp[0]));
+        memset(&its[m->id], 0, sizeof(its[0]));
     }
     mv[SV(v)] = (struct mv){ .ev = mv[SV(v)].ev + 1U };
     __real_vcpu_arch_destroy(v);
@@ -684,7 +944,7 @@ void __wrap_vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
     u32 id = v->owner->id, bit = 1U << ((virq - 64U) % 8U);
 
-    if (id != 0U) {
+    if (id != 0U && virq >= 64U) {
         COV(C_SPI);
         mm[id].spi_sent |= bit;
         mm[id].spi_owed |= bit;
@@ -706,6 +966,31 @@ static bool may_run(const struct vm *m)
     return (m->lc == VM_LC_STARTED || (m->lc == VM_LC_CREATED && m->lc_lock.owner != m->lc_lock.next)) &&
            !quiesced(m);
 }
+/* The list a guest starts on: an INTID once (two are UNPREDICTABLE), and no
+ * LPI its guest disabled: with the INV and a SYNC done the Redistributor
+ * uses the new configuration (IHI 0069, INV). shortcut: not for one pending
+ * again while Active, which vgic_flush leaves, as an SPI. */
+static void enter_list(const struct vcpu *v)
+{
+    const u64 *lr = &hw[me].sr[R_LR0];
+    u32 lines = 0;
+
+    for (u32 i = 0; i < 4U; i++) {
+        u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
+
+        if ((lr[i] >> 62) == 0U)
+            continue;
+        lines += i != 0U && (lr[i] & ICH_LR_HW) != 0U;
+        for (u32 j = i + 1U; j < 4U; j++)
+            CK(55, (lr[j] >> 62) == 0U || (lr[j] & ICH_LR_VINTID_MASK) != id,
+               VN " has INTID %u in two list registers", VA(v), id);
+        CK(56, id < VGIC_LPI_BASE || (lr[i] >> 62) != 1U || (v->arch.ich_lr[i] >> 62) == 3U || hw[me].kick != 0U ||
+               !lp[v->owner->id][(id - VGIC_LPI_BASE) / 3U].off,
+           VN " enters its guest with LPI %u listed, disabled and the INV done", VA(v), id);
+    }
+    if (lines == 3U)
+        COV(C_FULL);
+}
 static void enter(struct vcpu *v)
 {
     struct mv *k = &mv[SV(v)];
@@ -726,6 +1011,8 @@ static void enter(struct vcpu *v)
     CK(46, hw[me].rpr == 0U, VN " enters, an interrupt's priority not dropped", VA(v));
     CK(48, !k->told || !waits(v) || hw[me].kick != 0U || refill(me),
        VN " enters its guest, the kick for what waits for it spent and nothing listed", VA(v));
+    enter_list(v);
+    hush = false;
     hw[me].in_guest = true;
     hw[me].outs++;
 }
@@ -792,6 +1079,7 @@ static void wr(struct vm *m, u64 addr, u32 size, u64 val)
     struct mmio_access a = { .addr = addr, .size = (u8)size, .is_write = true, .data = val };
 
     CK(63, mmio_bus_dispatch(m, &a) == 0, "no device at %lx", addr);
+    hush = false;
 }
 static u64 rd(struct vm *m, u64 addr)
 {
@@ -804,6 +1092,194 @@ static void wdt_off(struct vm *m)
 {
     wr(m, BOARD_VWDT_BASE + 0xC00U, 4, 0x1ACCE551U);
     wr(m, BOARD_VWDT_BASE + 8U, 4, 0);
+}
+/* The guest's ITS driver, as Linux's: a command and a SYNC, and CREADR caught
+ * up with CWRITER tells that they are done. */
+enum { MOVI = 1, INT = 3, CLEAR = 4, SYNC = 5, MAPD = 8, MAPC = 9, MAPTI = 0xA, INV = 0xC, INVALL = 0xD,
+       MOVALL = 0xE, DISCARD = 0xF };
+#define VALID (1ULL << 63)
+static u64 it_put(const struct vm *m, u64 at, u64 d0, u64 d1, u64 d2)
+{
+    memcpy(gram[m->id] + G_CMDQ + at, (u64[4]){ d0, d1, d2, 0 }, 32);
+    return (at + 32U) % 4096U;
+}
+static bool itcmd(struct vm *m, u32 op, u32 dev, u64 d1, u64 d2)
+{
+    u64 at = rd(m, BOARD_GIC_ITS_BASE + 0x88U);
+    u32 err = m->arch.its.cmd_err;
+
+    COV(C_CMD);
+    at = it_put(m, at, op | (u64)dev << 32, d1, d2);
+    wr(m, BOARD_GIC_ITS_BASE + 0x88U, 8, at);
+    at = it_put(m, at, SYNC, 0, 0);
+    wr(m, BOARD_GIC_ITS_BASE + 0x88U, 8, at);
+    CK(57, rd(m, BOARD_GIC_ITS_BASE + 0x90U) == at, "VM%u's command queue is stuck", m->id);
+    return m->arch.its.cmd_err == err;
+}
+static void it_ok(struct vm *m, u32 op, u32 dev, u64 d1, u64 d2)
+{
+    CK(57, itcmd(m, op, dev, d1, d2), "VM%u's ITS refuses command %x of device %x, %lx %lx", m->id, op, dev, d1, d2);
+}
+static void set_prop(const struct vm *m, u32 n, bool on, u32 prio)
+{
+    gram[m->id][G_PROP + LPI(n) - VGIC_LPI_BASE] = (u8)((prio & 0xFCU) | on);
+}
+static void its_coll(struct vcpu *v)        /* a CPU's collection, once in a boot */
+{
+    struct vm *m = v->owner;
+
+    it_ok(m, MAPC, 0, 0, VALID | (u64)v->vcpu_idx << 16 | v->vcpu_idx);
+    it_ok(m, INVALL, 0, 0, v->vcpu_idx);
+    its[m->id].coll[v->vcpu_idx] = true;
+}
+static void it_map(struct vm *m, u32 n, u32 col)
+{
+    it_ok(m, MAPTI, LDEV(n), (u64)LPI(n) << 32 | LEV(n), col);
+    lp[m->id][n].map = true;
+    lp[m->id][n].col = col;
+}
+static void it_clear(struct vm *m, u32 op, u32 n)   /* CLEAR, DISCARD: its pending state goes */
+{
+    struct lpim *l = &lp[m->id][n];
+
+    l->clr++;
+    l->open++;
+    it_ok(m, op, LDEV(n), LEV(n), 0);
+    l->open--;
+    l->clr++;
+    l->owed = false;
+}
+/* The driver of the passed-through function sets a vector up (a trapped
+ * write of the MSI-X table), or takes one away. */
+static void fn_guest(struct vcpu *v)
+{
+    struct vm *m = v->owner;
+    u32 i = (u32)rnd(NLPI - NEMU), pd;
+    u64 pa;
+
+    if (fn.vm != m->id)
+        return;
+    fn.busy++;                              /* it goes to another VM with these done */
+    if (rnd(6) == 0U)
+        ptdev_msi_clear(m, DEV_PT, i);
+    else if (ptdev_msi_set(m, DEV_PT, i, DOORBELL, i, &pa, &pd) >= 0)
+        fn.armed = true;
+    fn.busy--;
+}
+static void its_boot(struct vcpu *v)
+{
+    struct vm *m = v->owner;
+    const u64 b = BOARD_GIC_ITS_BASE;
+    bool first = v->vcpu_idx == 0U && !its[m->id].up;
+
+    if (first) {
+        memset(gram[m->id], 0, GRAM_SZ);
+        for (u32 n = 0; n < NLPI; n++) {
+            set_prop(m, n, true, 0xA0U);
+            lp[m->id][n].en = true;
+        }
+        wr(m, b + 0x100U, 8, VALID | (GRAM + G_DEV));
+        wr(m, b + 0x108U, 8, VALID | (GRAM + G_COLL));
+        wr(m, b + 0x80U, 8, VALID | (GRAM + G_CMDQ));
+        wr(m, b, 4, 1);
+        wr(m, BOARD_GIC_RDIST_BASE + VGICR_PROPBASER, 8, (GRAM + G_PROP) | 13U);
+    }
+    wr(m, BOARD_GIC_RDIST_BASE + v->vcpu_idx * VGICR_STRIDE + VGICR_CTLR, 4, 1);
+    if (!first)
+        return;
+    its_coll(v);
+    it_ok(m, MAPD, DEV_EMU, 3, VALID | (GRAM + G_ITT));
+    it_ok(m, MAPD, DEV_PT, 3, VALID | (GRAM + G_ITT + 0x100U));
+    for (u32 n = 0; n < NLPI; n++)
+        it_map(m, n, 0);
+    for (u32 n = 0; n < 6U; n++)
+        fn_guest(v);
+    its[m->id].up = true;
+}
+/* Many commands in one write: MOVIs of LPI n to col, each inv-th an INVALL. */
+static void it_batch(struct vm *m, u32 nr, u32 inv, u32 n, u32 col)
+{
+    u64 at = rd(m, BOARD_GIC_ITS_BASE + 0x88U);
+    u32 err = m->arch.its.cmd_err;
+
+    for (u32 i = 1; i <= nr; i++)
+        at = i % inv == 0U ? it_put(m, at, INVALL, 0, 0) : it_put(m, at, MOVI | (u64)LDEV(n) << 32, LEV(n), col);
+    if (rnd(2) == 0U) {
+        wr(m, BOARD_GIC_ITS_BASE + 0x88U, 8, at);
+    } else {                                /* an STP of two words */
+        wr(m, BOARD_GIC_ITS_BASE + 0x88U, 4, at);
+        wr(m, BOARD_GIC_ITS_BASE + 0x8CU, 4, 0);
+    }
+    CK(57, rd(m, BOARD_GIC_ITS_BASE + 0x90U) == at, "VM%u's command queue is stuck", m->id);
+    CK(57, m->arch.its.cmd_err == err, "VM%u's ITS refuses one of many commands", m->id);
+}
+static void its_op(struct vcpu *v)
+{
+    struct vm *m = v->owner;
+    u32 n = (u32)rnd(NLPI), c = (u32)rnd(m->config->nr_vcpus), op = settle ? 9U : (u32)rnd(13);
+    struct lpim *l = &lp[m->id][n];
+
+    if (!its[m->id].up || its[m->id].busy)
+        return;
+    its[m->id].busy = true;
+    if (!its[m->id].coll[v->vcpu_idx])
+        its_coll(v);
+    if (!its[m->id].coll[c])
+        c = v->vcpu_idx;
+    if (!l->map && op < 9U) {
+        it_map(m, n, c);
+    } else if (op < 4U) {
+        l->open++;                          /* either vCPU till it is done */
+        it_ok(m, MOVI, LDEV(n), LEV(n), c);
+        l->col = c;
+        l->open--;
+    } else if (op == 4U) {
+        l->map = false;
+        it_clear(m, DISCARD, n);
+    } else if (op == 5U) {
+        it_clear(m, CLEAR, n);
+    } else if (op == 6U) {
+        u32 t = l->takes;                   /* clr stands still: the lock is ours */
+
+        l->avail++;
+        it_ok(m, INT, LDEV(n), LEV(n), 0);
+        l->owed = l->owed || t == l->takes;
+    } else if (op < 9U) {
+        bool on = rnd(3) != 0U;
+
+        l->en = l->off = false;
+        set_prop(m, n, on, (u32)rnd(4) << 6);
+        it_ok(m, INV, LDEV(n), LEV(n), 0);
+        l->en = on;
+        l->off = !on;
+    } else if (op == 9U) {
+        for (u32 i = 0; i < NLPI; i++) {
+            lp[m->id][i].off = false;
+            set_prop(m, i, true, 0xA0U);
+        }
+        it_ok(m, INVALL, 0, 0, v->vcpu_idx);
+        for (u32 i = 0; i < NLPI; i++)
+            lp[m->id][i].en = true;
+    } else if (op == 10U) {
+        (void)itcmd(m, MOVALL, 0, 0, (u64)c << 16);     /* skipped and counted: moves nothing */
+    } else if (op == 11U) {
+        if (l->map) {
+            l->open++;                      /* as a MOVI's */
+            it_batch(m, 2U + (u32)rnd(40), 2U + (u32)rnd(8), n, c);
+            l->col = c;
+            l->open--;
+        }
+    } else {                                /* the function's ITT, unused, to another place */
+        bool any = false;
+
+        for (u32 i = NEMU; i < NLPI; i++)
+            any = any || lp[m->id][i].map;
+        if (!any) {
+            it_ok(m, MAPD, DEV_PT, 3, 0);
+            it_ok(m, MAPD, DEV_PT, 3, VALID | (GRAM + G_ITT + 0x100U * (1U + rnd(4))));
+        }
+    }
+    its[m->id].busy = false;
 }
 /* what a kernel does first: its interrupt controller, on each CPU */
 static void boot(struct vcpu *v)
@@ -825,7 +1301,13 @@ static void boot(struct vcpu *v)
             wr(m, BOARD_GIC_DIST_BASE + VGICD_IROUTER_BASE + 8U * (SPI(m) + i - 32U), 8,
                i % m->config->nr_vcpus);
         wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U * w, 4, bits);
+        wr(m, BOARD_GIC_DIST_BASE + VGICD_IGROUPR_BASE + 4U, 4, ~0U);
+        for (u32 i = 0; i < NPL; i++)
+            wr(m, BOARD_GIC_DIST_BASE + VGICD_IROUTER_BASE + 8U * (PLID(i) - 32U), 8, i % m->config->nr_vcpus);
+        wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U, 4, PLBITS);
     }
+    if (vits_present(m))
+        its_boot(v);
     wr(m, rd_sgi + VGICR_IGROUPR0, 4, ~0U);
     wr(m, rd_sgi + VGICR_ISENABLER0, 4,
        0xFFFFU | 1U << T27 | (m->config->pmu ? 1U << BOARD_PMU_IRQ : 0U));
@@ -836,6 +1318,47 @@ static void boot(struct vcpu *v)
 static void wr_rd(struct vcpu *v, u64 off, u32 val)    /* its own redistributor's */
 {
     wr(v->owner, BOARD_GIC_RDIST_BASE + v->vcpu_idx * VGICR_STRIDE + VGICR_SGI_OFFSET + off, 4, val);
+}
+static void take_line(struct vcpu *v, u32 id)
+{
+    struct pl *q = &pl[id - PL0];
+    u32 *n = &q->avail[v->owner->id];
+
+    COV(C_LINE_TAKEN);
+    CK(52, *n != 0U, VN " takes SPI %u, passed through to VM%u, more often than EL2 took it for its VM", VA(v), id,
+       q->vm);
+    --*n;
+    if (q->vm != v->owner->id)
+        return;
+    q->line = false;                        /* its handler quiets the device */
+    q->owed = q->pend;
+}
+static void take_lpi(struct vcpu *v, u32 id)
+{
+    u32 n = (id - VGIC_LPI_BASE) / 3U, m = v->owner->id;
+    struct lpim *l = &lp[m][n];
+
+    COV(C_LPI);
+    CK(53, n < NLPI && id == LPI(n), VN " takes LPI %u, nobody's", VA(v), id);
+    if (l->avail == 0U && late[m][n] != 0U) {
+        late[m][n]--;
+        l->avail++;
+    }
+    CK(53, l->avail != 0U, VN " takes LPI %u more often than sent in this boot", VA(v), id);
+    l->avail--;
+    l->takes++;
+    l->owed = false;
+    gotl[SV(v)] |= 1U << n;
+}
+/* the deactivate of a hardware-linked copy. Another VM's: bound to it, which
+ * the owner table does not tell (an assign that is refused claims it a while) */
+static void end_hw(const struct vm *m, const struct vcpu *v, u32 phys)
+{
+    hush = true;                            /* one instruction */
+    for (u32 o = 1; phys >= 32U && o < NR_VMS; o++)
+        CK(54, o == m->id || vgicd_spi_phys(&vm[o], phys) != phys, VN " ends SPI %u, VM%u's by now", VA(v), phys, o);
+    hush = false;
+    gic_deactivate(phys);
 }
 /* the virtual CPU interface: acknowledge, or end what is being serviced */
 static bool guest_irq(struct vcpu *v)
@@ -852,7 +1375,7 @@ static bool guest_irq(struct vcpu *v)
             if ((lr[i] & ICH_LR_STATE_ACTIVE) != 0U && (lr[i] & ICH_LR_VINTID_MASK) == id) {
                 lr[i] &= ~ICH_LR_STATE_ACTIVE;
                 if ((lr[i] & ICH_LR_HW) != 0U)
-                    gic_deactivate((u32)(lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU);
+                    end_hw(m, v, (u32)(lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU);
                 k->act = 0;
                 if (until == NULL && !settle && id == T27 && v->arch.timer_ppi_pend && rnd(2) != 0U) {
                     COV(C_HAND);            /* the PPI, free now, has not reached EL2 */
@@ -887,11 +1410,16 @@ static bool guest_irq(struct vcpu *v)
         k->owed &= ~(1U << id);
     } else if (id == BOARD_PMU_IRQ && m->config->pmu) {
         hw[me].ovf23 = false;               /* its handler clears the overflow */
+        got23[SV(v)]++;
     } else if (id == T27) {
         CK(44, k->armed, VN " takes a timer interrupt, its timer never armed in this boot", VA(v));
         got27[SV(v)]++;
         if (rnd(16) != 0U)                  /* or it stays high: again at once */
             R(me, CNTV_CTL) = 2;
+    } else if (id >= VGIC_LPI_BASE) {
+        take_lpi(v, id);
+    } else if (id >= PL0 && id < PL0 + NPL) {
+        take_line(v, id);
     } else {
         CK(44, id >= SPI(m) && id < SPI(m) + 8U, VN " takes SPI %u, another VM's", VA(v), id);
         CK(44, (mm[m->id].spi_sent & (1U << (id % 8U))) != 0U, VN " takes SPI %u, sent to its last boot", VA(v), id);
@@ -902,7 +1430,7 @@ static bool guest_irq(struct vcpu *v)
 }
 static u32 cpu_on_whom(const struct vm *m)
 {
-    if (steps >= burst && rnd(6) == 0U) {
+    if (steps >= burst && rnd(2) == 0U) {
         burst = steps + 1500U;
         burst_vm = m->id;
         burst_t = (u32)rnd(m->config->nr_vcpus);
@@ -956,11 +1484,28 @@ static void arm_timer(struct vcpu *v, u64 cval)
     R(me, CNTV_CTL) = 1;
     mv[SV(v)].armed = true;
 }
+static bool ended;                          /* directed: a TD_PEND_EOI is done */
 static void directed_guest(struct vcpu *v)
 {
     enum todo t = todo[SV(v)];
 
-    if (t >= TD_PEND_WFI && mv[SV(v)].act == T27 + 1U) {
+    if ((t == TD_PEND_EOI || t == TD_PEND_EOI23) && mv[SV(v)].act == (t == TD_PEND_EOI ? T27 : BOARD_PMU_IRQ) + 1U) {
+        leave(v);
+        wr_rd(v, VGICR_ISPENDR0, 1U << (mv[SV(v)].act - 1U));
+        enter(v);
+        R(me, CNTV_CTL) = 2;                /* no level is left: what comes is the pend */
+        got27[SV(v)] = got23[SV(v)] = 0;
+        todo[SV(v)] = TD_RUN;
+        (void)guest_irq(v);
+        ended = true;
+        return;
+    }
+    if (t == TD_OFF_NOW) {
+        mv[SV(v)].act = 0;
+        leave(v);
+        psci(v, PSCI_CPU_OFF, 0, 0, 0);
+    }
+    if (t >= TD_PEND_WFI && t < TD_PEND_EOI && mv[SV(v)].act == T27 + 1U) {
         leave(v);
         wr_rd(v, VGICR_ISPENDR0, 1U << T27);
         if (t == TD_PEND_MASKED)
@@ -997,6 +1542,33 @@ static void directed_guest(struct vcpu *v)
     default: mark(v); break;
     }
 }
+/* its guest at the distributor's registers of a passed-through line or one of
+ * its own, its ITS or its function */
+static void line_guest(struct vcpu *v)
+{
+    struct vm *m = v->owner;
+    const u64 d = BOARD_GIC_DIST_BASE;
+    u32 l = PLID((u32)rnd(NPL)), id = rnd(2) != 0U ? l : SPI(m) + (u32)rnd(NSPI), r = (u32)rnd(10);
+
+    if (r == 0U) {
+        wr(m, d + VGICD_ICENABLER_BASE + 4U, 4, 1U << (l - 32U));
+    } else if (r < 3U) {
+        wr(m, d + VGICD_ISENABLER_BASE + 4U, 4, PLBITS);
+    } else if (r < 5U) {                    /* also to any PE, or to one it does not have */
+        COV(C_REROUTE);
+        wr(m, d + VGICD_IROUTER_BASE + 8U * (id - 32U), 8,
+           rnd(8) == 0U ? 1ULL << 31 : rnd(8) == 0U ? 7U : rnd(m->config->nr_vcpus));
+    } else if (r == 5U) {                   /* the binding's trigger stands */
+        wr(m, d + VGICD_ICFGR_BASE + 4U * (l / 16U), 4, rnd(1ULL << 32));
+    } else if (r == 6U) {
+        wr(m, d + VGICD_IPRIORITYR_BASE + id, 1, rnd(4) << 6);
+    } else if (vits_present(m)) {
+        if (r == 7U)
+            fn_guest(v);
+        else
+            its_op(v);
+    }
+}
 static void random_guest(struct vcpu *v)
 {
     struct vm *m = v->owner;
@@ -1017,8 +1589,17 @@ static void random_guest(struct vcpu *v)
         leave(v);
         wdt_off(m);
         wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U * (SPI(m) / 32U), 4, 0xFFU << (SPI(m) % 32U));
+        wr(m, BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U, 4, PLBITS);
         wr_rd(v, VGICR_ISENABLER0, 0xFFFFU);
+        if (k->gic_up && vits_present(m))
+            its_op(v);
         suspend(v);
+    }
+    if (k->gic_up && !bu && rnd(gic_w) == 0U) {
+        leave(v);
+        line_guest(v);
+        enter(v);
+        return;
     }
     if (k->gic_up && rnd(12) == 0U) {       /* its interrupts: off, on, pended by hand */
         const u64 d = BOARD_GIC_DIST_BASE + 4U * (SPI(m) / 32U);
@@ -1039,7 +1620,8 @@ static void random_guest(struct vcpu *v)
         mark(v);
         return;
     }
-    u32 r = bu ? (rnd(12) != 0U ? 40U : 100U) : (u32)rnd(100);
+    /* a CPU_ON while a sibling stops the VM is one to refuse */
+    u32 r = m->stopping != 0U ? 40U : bu ? (rnd(24) != 0U ? 40U : 100U) : (u32)rnd(100);
 
     if (r < 40U) {
         if (r < hot)
@@ -1117,6 +1699,8 @@ static void guest(struct vcpu *v)
 {
     for (;;) {
         life_yield();
+        if (until == NULL && !settle && mv[SV(v)].act != 0U && irq(me) && rnd(4) == 0U)
+            (void)guest_irq(v);             /* the interrupt is still on its way to this pCPU */
         if (irq(me)) {
             leave(v);
             el2_irq_handler();
@@ -1160,7 +1744,8 @@ void cpu_arch_idle(void)
 }
 void cpu_arch_irq_enable(void)
 {
-    while (irq(me)) {
+    hush = false;
+    if (irq(me)) {                          /* one: el2_irq_entry returns with the mask back */
         life_yield();
         el2_irq_handler();
     }
@@ -1215,6 +1800,142 @@ static void pulse(struct vm *m, u32 virq)   /* HC_VM_IRQLINE */
         (void)virq_pulse(m, virq, VIRQ_SRC_DM);
     spin_unlock(&m->irq_lock);
 }
+static int inject_msi(struct vm *m, u32 n)  /* HC_VM_INJECT_MSI */
+{
+    int rc = -1;
+
+    spin_lock(&m->irq_lock);
+    if (!m->irq_shut && vm_any_vcpu_on(m))
+        rc = vm_arch_inject_msi(m, DOORBELL, LEV(n), LDEV(n));
+    spin_unlock(&m->irq_lock);
+    return rc;
+}
+static void msi_send(struct vm *m, u32 n)
+{
+    struct lpim *l = &lp[m->id][n];
+    u32 t = l->takes, c = l->clr, g = mm[m->id].gen;
+
+    l->avail++;
+    int rc = inject_msi(m, n);
+
+    COV(rc == 0 ? C_MSI : C_MSI_NO);
+    if (mm[m->id].gen != g)
+        return;
+    if (rc != 0)
+        l->avail--;
+    else if (l->takes == t && l->clr == c && l->open == 0U)
+        l->owed = true;
+}
+/* The vCPUs of m with `id` pending in their list, live or saved: a release
+ * takes it out of the pending sets only, and each may date from another one. */
+static u32 listed(const struct vm *m, u32 id)
+{
+    u32 n = 0;
+
+    for (u32 j = 0; j < m->config->nr_vcpus; j++) {
+        const struct vcpu *v = &m->vcpu[j];
+        const struct hw *h = &hw[bound_to(v)];
+        bool in = false;
+
+        for (u32 i = 1; i < 4U; i++)
+            in = in || (v->arch.ich_lr[i] >> 62 & 1U && (v->arch.ich_lr[i] & ICH_LR_VINTID_MASK) == id) ||
+                 (h->res == v && h->sr[R_LR0 + i] >> 62 & 1U && (h->sr[R_LR0 + i] & ICH_LR_VINTID_MASK) == id);
+        n += in;
+    }
+    return n;
+}
+/* HC_PTDEV_RELEASE of a line, and often its assign to another VM at once.
+ * One of them on a line at a time: whose it is the model keeps outside
+ * ptdev_lock. */
+static void line_op(struct vm *m)
+{
+    static bool busy[NPL];
+    u32 i = (u32)rnd(NPL);
+    struct pl *q = &pl[i];
+
+    if (busy[i])
+        return;
+    busy[i] = true;
+    if (q->vm != 0U && (q->vm == m->id || rnd(3) != 0U)) {
+        struct vm *o = &vm[q->vm];
+
+        vm_lc_lock(o);
+        if (q->vm == o->id) {               /* not destroyed meanwhile */
+            COV(C_RELEASE);
+            CK(51, ptdev_release(o, PLID(i)) == 0, "the release of SPI %u fails", PLID(i));
+            q->vm = 0;
+            q->owed = false;
+            u32 n = listed(o, PLID(i)) + 1U + q->taking;    /* one on its way to a list */
+
+            if (q->avail[o->id] > n)
+                q->avail[o->id] = n;
+        }
+        vm_lc_unlock(o);
+    }
+    if (q->vm == 0U && rnd(4) != 0U) {
+        ptdev_settle(PLID(i));
+        vm_lc_lock(m);
+        if (m->lc != VM_LC_EMPTY) {
+            q->next = m->id;
+            q->avail[m->id] += q->taking;   /* taken before the bind, looked up after */
+            int rc = ptdev_assign(m, PLID(i), PLID(i), LEVEL(i));
+
+            COV(rc == 0 ? C_BIND : C_BUSY);
+            CK(51, rc == 0 || rc == PTDEV_EBUSY, "the assign of SPI %u fails: %d", PLID(i), rc);
+            if (rc == 0) {
+                q->vm = m->id;
+                if (q->last != 0U && q->last != m->id)
+                    COV(C_NEW_VM);
+                q->last = m->id;
+            }
+            q->next = 0;
+        }
+        vm_lc_unlock(m);
+    }
+    busy[i] = false;
+}
+static void dev_op(void)                    /* the devices' own doing */
+{
+    struct pl *q = &pl[rnd(NPL)];
+    u32 e = (u32)rnd(NLPI - NEMU);
+
+    if (rnd(3) != 0U) {
+        if (LEVEL(q - pl)) {
+            q->line = true;
+        } else {
+            q->pend = true;
+            q->owed = q->vm != 0U;
+        }
+        return;
+    }
+    for (u32 k = 0; fn.armed && k < PTDEV_MSI_MAX; k++)
+        if (sl[k].used && sl[k].ev == e) {
+            struct lpim *l = &lp[fn.vm][NEMU + e];
+
+            l->avail++;
+            l->owed = l->map && l->open == 0U;
+            lpend[sl[k].cpu] |= 1ULL << k;
+        }
+}
+/* The function goes to o, being built: from a VM that is gone, or by an
+ * unplug with its vectors taken away and its owner's traps done. */
+static void fn_move(struct vm *o)
+{
+    bool used = false;
+
+    if (fn.armed || fn.vm == o->id)
+        return;
+    vm_lc_lock(o);
+    for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
+        used = used || sl[k].used;
+    u32 was = vm[fn.vm].lc;
+    bool gone = was == VM_LC_EMPTY || was == VM_LC_CREATED;
+
+    CK(50, !used || !gone, "a slot is still mapped for VM%u, reset or destroyed", fn.vm);
+    if (o->lc == VM_LC_CREATED && (fn.vm == 0U || gone || (!used && fn.busy == 0U)))
+        fn.vm = o->id;
+    vm_lc_unlock(o);
+}
 static void relaunch(struct vm *m)
 {
     u32 was = bound_to(&m->vcpu[0]);
@@ -1248,6 +1969,15 @@ static void service_op(void)
         COV(C_OVF);
         hw[c].ovf23 = true;
     }
+    for (u32 n = settle ? 0U : (u32)rnd(4); n != 0U; n--)
+        dev_op();
+    if (rnd(8) == 0U)
+        line_op(m);
+    if (vits_present(m) && rnd(2) == 0U)    /* one message, or more than the list holds */
+        for (u32 n = rnd(3) == 0U ? 5U : 1U; n != 0U; n--)
+            msi_send(m, (u32)rnd(NEMU));
+    if (rnd(8) == 0U)
+        fn_move(&vm[2U + rnd(NR_VMS - 2U)]);
     if (r >= 95U) {
         relaunch(m);
     } else if (r < 25U) {                   /* keep it going */
@@ -1295,6 +2025,78 @@ static void service_op(void)
         dm_reset(m);
     }
 }
+/* A listed copy ends on the vCPU that has it, or that put it back to wait for
+ * a slot, wherever the interrupt goes by now: one that waits for its device
+ * model, or sleeps with it in service. */
+static bool held_back(const struct vm *m, u32 id)
+{
+    for (u32 q = 0; q < m->config->nr_vcpus; q++) {
+        const struct vcpu *v = &m->vcpu[q];
+
+        if (mv[SV(v)].act == id + 1U)
+            return true;
+        if (v->state != VCPU_BLOCKED_IO)
+            continue;
+        if (((id >= VGIC_LPI_BASE ? m->arch.its.lpi_pend[q][0] >> (id - VGIC_LPI_BASE)
+                                  : v->arch.spi_pend[id / 64U] >> (id % 64U)) & 1U) != 0U)
+            return true;
+        for (u32 i = 1; i < 4U; i++)
+            if ((v->arch.ich_lr[i] >> 62) != 0U && (v->arch.ich_lr[i] & ICH_LR_VINTID_MASK) == id)
+                return true;
+    }
+    return false;
+}
+static void quiet_lines(const struct vcpu *v)
+{
+    struct vm *m = v->owner;
+
+    for (u32 i = 0; i < NPL; i++) {
+        const struct pl *q = &pl[i];
+        u32 id = PLID(i);
+
+        if (q->vm != m->id || vgicd_spi_target(m, id) != v->vcpu_idx || !mv[SV(&m->vcpu[0])].booted ||
+            (m->arch.vgicd.enabled[1] >> (id - 32U) & 1U) == 0U || held_back(m, id))
+            continue;
+        CK(59, !q->owed, VN " sleeps, edge SPI %u lost", VA(v), id);
+        CK(59, !q->line, VN " sleeps, level SPI %u still high", VA(v), id);
+        CK(59, q->en, "SPI %u of VM%u is left disabled", id, m->id);
+        CK(59, !q->act, "SPI %u of VM%u is left Active", id, m->id);
+        CK(59, q->cpu == bound_to(v), "SPI %u of " VN " goes to pCPU%u", id, VA(v), q->cpu);
+    }
+}
+static void quiet_lpis(const struct vcpu *v)
+{
+    struct vm *m = v->owner;
+
+    for (u32 n = 0; vits_present(m) && its[m->id].up && n < NLPI; n++) {
+        const struct lpim *l = &lp[m->id][n];
+
+        CK(58, vits_lpi_enabled(m, LPI(n)) == l->en, "LPI %u of VM%u: its last INV or INVALL is not in effect", LPI(n),
+           m->id);
+        CK(58, !l->owed || !l->map || !l->en || l->col != v->vcpu_idx || held_back(m, LPI(n)),
+           VN " sleeps, LPI %u lost", VA(v), LPI(n));
+    }
+}
+static void quiet_physical(void)
+{
+    for (u32 i = 0; i < NPL; i++) {
+        CK(51, irq_owner_query(PLID(i)) ==
+               (pl[i].vm != 0U ? (u64)pl[i].vm << 8 | IRQ_OWNER_USER_VM : IRQ_OWNER_UNASSIGNED),
+           "SPI %u, VM%u's, is %lx in the owner table", PLID(i), pl[i].vm, (unsigned long)irq_owner_query(PLID(i)));
+        CK(59, pl[i].vm != 0U || (!pl[i].en && !pl[i].act), "SPI %u, nobody's, is left %s", PLID(i),
+           pl[i].en ? "enabled" : "Active");
+    }
+    for (u32 k = 0; k < PTDEV_MSI_MAX; k++) {
+        const struct vm *m = &vm[sl[k].vm];
+
+        if (!sl[k].used)
+            continue;
+        CK(50, m->lc == VM_LC_STARTED, "slot %u is mapped for VM%u, reset or destroyed", k, m->id);
+        if (lp[m->id][NEMU + sl[k].ev].map && !its[m->id].busy)
+            CK(61, sl[k].cpu == m->config->vcpu_pcpu[lp[m->id][NEMU + sl[k].ev].col],
+               "slot %u goes to pCPU%u, its LPI's vCPU is elsewhere", k, sl[k].cpu);
+    }
+}
 /* All asleep, no timer armed, no watchdog: what must hold then */
 static void check_quiet(void)
 {
@@ -1332,10 +2134,13 @@ static void check_quiet(void)
             u32 owed = mm[i].spi_owed & (m->arch.vgicd.enabled[SPI(m) / 32U] >> (SPI(m) % 32U));
 
             for (u32 s = 0; s < 8U; s++)
-                CK(36, (owed & (1U << s)) == 0U || !mv[i * (u32)VCPUS_PER_VM].booted ||
+                CK(36, (owed & (1U << s)) == 0U || held_back(m, SPI(m) + s) || !mv[i * (u32)VCPUS_PER_VM].booted ||
                    vgicd_spi_target(m, SPI(m) + s) != j, VN " sleeps, SPI %u lost", VA(v), SPI(m) + s);
+            quiet_lines(v);
+            quiet_lpis(v);
         }
     }
+    quiet_physical();
     COV(C_SETTLED);
 }
 static void quiet_kicks(void)               /* an operator takes its own interrupts */
@@ -1994,6 +2799,313 @@ static void case_hand_enabled(void)
        VA(V2), (unsigned)V2->state);
 }
 
+/* PPI 27, pended by hand in its handler and ended, is at EL2's door when a
+ * sibling disables it: it stays pending, for when it is enabled again. */
+static bool v2_ended(void) { return ended; }
+static void case_hand_sibling(void)
+{
+    const u64 r = BOARD_GIC_RDIST_BASE + VGICR_SGI_OFFSET;
+
+    start_on(&vm[2], 2);
+    run(2, v2_up);
+    todo[SV(V2)] = TD_TIMER;
+    run(2, v2_timer_set);
+    PRE(v2_armed());
+    todo[SV(V2)] = TD_PEND_EOI;
+    now = R(2, CNTV_CVAL);
+    run(2, v2_ended);
+    PRE(v2_ended() && v2_in_guest() && line27(2) && hw[2].pend27);
+    vm2_wr(r + VGICR_ICENABLER0, 1U << T27);
+    run(2, never);
+    PRE(!v2_got27() && !hw[2].en27 && !hw[2].act27);
+    vm2_wr(r + VGICR_ISENABLER0, 1U << T27);
+    run(2, v2_got27);
+    CK(36, v2_got27(), "PPI 27 of " VN ", pended by hand, a sibling disabled and enabled it, is lost", VA(V2));
+}
+/* The same of PPI 23, its overflow gone, taken by EL2 once a pause let the
+ * vCPU go. */
+static bool v2_got23(void) { return got23[SV(V2)] != 0U; }
+static void case_hand_pmu(void)
+{
+    start_pmu();
+    todo[SV(V2)] = TD_PEND_EOI23;
+    hw[2].ovf23 = true;
+    run(2, v2_ended);
+    PRE(v2_ended() && line23(2) && !hw[2].ovf23 && sched_vm_pause(&vm[2]) == 0);
+    run(2, v2_quiesced);
+    run(2, never);
+    PRE(hw[2].asleep && !hw[2].en23 && !hw[2].ovf23 && !v2_got23() && sched_vm_resume(&vm[2]) == 0);
+    run(2, v2_got23);
+    CK(36, v2_got23(), "PPI 23 of " VN ", pended by hand, idle pCPU2 took it, is lost", VA(V2));
+}
+
+/* VM2 with vCPU 0 on pCPU2 and vCPU 1, not started, on pCPU3 */
+static void start_two(void)
+{
+    PRE(vm_create(&vm[2], &vm_configs[2]) == VM_LC_OK &&
+        vm_set_affinity(&vm[2], (u8[VCPUS_PER_VM]){ 2, 3, 3, 3 }, 2, false, false, false) == VM_LC_OK &&
+        sched_vm_start(&vm[2]) == VM_LC_OK);
+    run(2, v2_up);
+    PRE(v2_up() && V21->state == VCPU_OFF);
+}
+static bool v21_on3(void) { return in_guest(3, V21) && mv[SV(V21)].gic_up; }
+static void second_on(void)
+{
+    todo[SV(V2)] = TD_CPU_ON;
+    run(2, never);
+    run(3, v21_on3);
+    PRE(v21_on3());
+}
+/* vgic_inject_spi with a target read before the guest rerouted the SPI off
+ * that vCPU, which is OFF: after a CPU_OFF, or since the VM started. */
+static void raise_across_reroute(bool ran)
+{
+    const u32 id = SPI(&vm[2]);
+    const u64 route = BOARD_GIC_DIST_BASE + VGICD_IROUTER_BASE + 8U * (id - 32U);
+
+    start_two();
+    if (ran) {
+        second_on();
+        todo[SV(V21)] = TD_OFF;
+        run(3, never);
+        PRE(V21->state == VCPU_OFF);
+    }
+    got[SV(V2)] = 0;
+    vm2_wr(route, 1);
+    struct vcpu *t = &vm[2].vcpu[vgicd_spi_target(&vm[2], id)];
+
+    PRE(t == V21);
+    vm2_wr(route, 0);
+    PRE(vgicd_spi_target(&vm[2], id) == 0U);
+    mm[2].spi_sent |= 1U;
+    vgic_inject_spi(t, id);
+    run(2, v2_got0);
+    CK(36, v2_got0(), "SPI %u, raised across its reroute off " VN ", which %s, is lost", id, VA(V21),
+       ran ? "went OFF" : "never ran");
+}
+static void case_raise_off(void) { raise_across_reroute(true); }
+static void case_raise_never_on(void) { raise_across_reroute(false); }
+
+static void bind_line(u32 i)                /* to VM2, on pCPU2 */
+{
+    PRE(ptdev_assign(&vm[2], PLID(i), PLID(i), LEVEL(i)) == 0 && pl[i].cpu == 2U);
+    pl[i].vm = 2;
+}
+static bool lr_is(u32 p, u32 j, u32 state, u32 id)
+{
+    u64 lr = hw[p].sr[R_LR0 + j];
+
+    return (lr >> 62) == state && (lr & ICH_LR_VINTID_MASK) == id;
+}
+/* Four lines, three list registers, all hardware-linked and so without an
+ * EOI maintenance interrupt: the underflow one brings the last. */
+static bool four_taken(void)
+{
+    u32 left = 0;
+
+    for (u32 i = 0; i < 4U; i++)
+        left += pl[i].owed || pl[i].line;
+    return left == 0U;
+}
+static void case_lines_full(void)
+{
+    start_on(&vm[2], 2);
+    run(2, v2_up);
+    todo[SV(V2)] = TD_HOLD;
+    for (u32 i = 0; i < 4U; i++) {
+        bind_line(i);
+        pl[i].line = LEVEL(i);
+        pl[i].pend = pl[i].owed = !LEVEL(i);
+    }
+    run(2, never);
+    for (u32 j = 1; j < 4U; j++)
+        PRE((hw[2].sr[R_LR0 + j] & ICH_LR_HW) != 0U && (hw[2].sr[R_LR0 + j] >> 62) == 1U);
+    todo[SV(V2)] = TD_IDLE;                 /* no other exit helps */
+    run(2, four_taken);
+    CK(36, four_taken(), "of four passed-through lines the last never gets to " VN, VA(V2));
+}
+static bool v2_in_line(void) { return mv[SV(V2)].act == PLID(0) + 1U; }
+static void case_line_off(void)
+{
+    start_on(&vm[2], 2);
+    run(2, v2_up);
+    bind_line(0);
+    pl[0].line = true;
+    run(2, v2_in_line);
+    PRE(v2_in_line() && pl[0].act);
+    todo[SV(V2)] = TD_OFF_NOW;
+    run(2, v2_off);
+    PRE(v2_off());
+    run(2, never);
+    CK(59, !pl[0].act, "SPI %u stays Active, its vCPU went OFF servicing it", PLID(0));
+}
+
+/* LPIs 0-2 of VM2 fill vCPU 0's list, not taken, 3 waits in its set; vCPU 1
+ * runs on pCPU3. The commands come from pCPU0. */
+static bool lpi_pending(u32 cpu, u32 n) { return (vm[2].arch.its.lpi_pend[cpu][0] & lpi_bit(n)) != 0U; }
+static void hold_lpis(void)
+{
+    start_two();
+    second_on();
+    todo[SV(V2)] = todo[SV(V21)] = TD_HOLD;
+    its_coll(V21);
+    for (u32 n = 0; n < 4U; n++) {
+        lp[2][n].avail++;
+        PRE(inject_msi(&vm[2], n) == 0);
+    }
+    run(2, never);
+    for (u32 n = 0; n < 3U; n++)
+        PRE(!lpi_pending(0, n) && (lr_is(2, 1, 1, LPI(n)) || lr_is(2, 2, 1, LPI(n)) || lr_is(2, 3, 1, LPI(n))));
+    PRE(lpi_pending(0, 3) && v2_in_guest() && v21_on3());
+}
+static void case_lpi_disable(void)
+{
+    hold_lpis();
+    set_prop(&vm[2], 0, false, 0xA0U);
+    it_ok(&vm[2], INV, DEV_EMU, 0, 0);
+    PRE(!vits_lpi_enabled(&vm[2], LPI(0)));
+    run(2, never);
+    for (u32 j = 1; j < 4U; j++)
+        CK(56, !lr_is(2, j, 1, LPI(0)), "LPI %u, disabled and the INV done, is still listed for " VN, LPI(0), VA(V2));
+    CK(56, lpi_pending(0, 0), "LPI %u, disabled, is not pending any more", LPI(0));
+}
+static void case_lpi_discard(void)
+{
+    hold_lpis();
+    it_ok(&vm[2], DISCARD, DEV_EMU, 3, 0);
+    CK(62, !lpi_pending(0, 3) && !lpi_pending(1, 3), "LPI %u, DISCARDed, is still pending", LPI(3));
+}
+/* Disabled and DISCARDed before its vCPU looks at its list again: the copy
+ * there goes, not back to the pending set, where a new event with the same
+ * INTID would find it. */
+static void case_lpi_discard_listed(void)
+{
+    hold_lpis();
+    set_prop(&vm[2], 0, false, 0xA0U);
+    u64 at = it_put(&vm[2], vm[2].arch.its.cwriter, INV | (u64)DEV_EMU << 32, 0, 0);
+    at = it_put(&vm[2], at, DISCARD | (u64)DEV_EMU << 32, 0, 0);
+    wr(&vm[2], BOARD_GIC_ITS_BASE + 0x88U, 8, at);
+    PRE(vm[2].arch.its.creadr == at && !vits_lpi_enabled(&vm[2], LPI(0)));
+    run(2, never);
+    for (u32 j = 1; j < 4U; j++)
+        PRE(!lr_is(2, j, 1, LPI(0)));
+    CK(62, !lpi_pending(0, 0) && !lpi_pending(1, 0), "LPI %u, DISCARDed while listed, is pending again", LPI(0));
+}
+static void case_lpi_off(void)              /* Linux: MOVI all away, then CPU_OFF */
+{
+    u32 n = 0;
+
+    hold_lpis();
+    for (u32 i = 0; i < 4U; i++)
+        it_ok(&vm[2], MOVI, DEV_EMU, i, 1);
+    todo[SV(V2)] = TD_OFF_NOW;
+    run(2, v2_off);
+    PRE(v2_off());
+    run(3, never);
+    for (u32 i = 0; i < 4U; i++)
+        n += lpi_pending(1, i) || lr_is(3, 1, 1, LPI(i)) || lr_is(3, 2, 1, LPI(i)) || lr_is(3, 3, 1, LPI(i));
+    CK(62, n == 4U, "%u of 4 LPIs moved off " VN " are at " VN " after its CPU_OFF", n, VA(V2), VA(V21));
+}
+/* An LPI at every step of a trapped WFI that blocks, as "interrupt in a WFI":
+ * past the last flush and not BLOCKED yet nobody but the look after BLOCKED
+ * finds it, in the pending set. */
+static bool v2_got_lpi(void) { return (gotl[SV(V2)] & 1U) != 0U; }
+static bool v2_got_lpi_or_v3(void) { return v2_got_lpi() || v3_up(); }
+static void case_lpi_wfi(void)
+{
+    u32 saved = 0, late_ones = 0;
+
+    start_on(&vm[2], 2);
+    start_on(&vm[3], 2);                    /* waits: VM2's WFI traps */
+    run(2, v2_up);
+    PRE(v2_up() && its[2].up);
+    for (u32 n = 0; n < 200U && late_ones < 5U; n++) {
+        run(2, v2_in_guest);
+        PRE(v2_in_guest() && !sched_queue_empty(2));
+        gotl[SV(V2)] = 0;
+        todo[SV(V2)] = TD_WFI;
+        run(2, v2_in_wfi);
+        PRE(v2_in_wfi());
+        until = never;
+        for (until_step = steps + n; n != 0U && steps < until_step;)
+            to(2);
+        bool running = V2->state == VCPU_RUNNING;
+
+        late_ones += !running;
+        lp[2][0].avail++;
+        PRE(inject_msi(&vm[2], 0) == 0);
+        if (running) {                      /* no wake: is the last flush past? */
+            until = v2_blocked;
+            until_step = steps + 20000U;
+            while (!v2_blocked() && !v2_got_lpi() && steps < until_step)
+                to(2);
+            until = never;
+            saved += v2_blocked() && lpi_pending(0, 0) && V2->arch.ich_lr[1] == 0U &&
+                     V2->arch.ich_lr[2] == 0U && V2->arch.ich_lr[3] == 0U;
+        }
+        run(2, v2_got_lpi_or_v3);
+        now += R(2, CNTFRQ) / 50U;          /* VM3's quantum */
+        run(2, v2_got_lpi);
+        CK(36, v2_got_lpi(), "LPI %u, sent %u steps into its WFI, does not wake " VN, LPI(0), n, VA(V2));
+    }
+    PRE(saved != 0U && late_ones != 0U);
+}
+/* The LPI disabled as it comes, and enabled by a sibling once VM3 has the
+ * pCPU: the INV only kicks it, so vCPU 2.0 must not sleep on the pending one. */
+static void case_lpi_wfi_disabled(void)
+{
+    u32 early = 0, late = 0;
+
+    share_pcpu2(TD_RUN, TD_RUN);
+    quanta(10, v2_in_guest);
+    PRE(v2_up() && its[2].up);
+    for (u32 n = 0; n < 100U && late < 5U; n++) {
+        set_prop(&vm[2], 0, false, 0xA0U);
+        it_ok(&vm[2], INV, DEV_EMU, 0, 0);
+        quanta(10, v2_in_guest);
+        PRE(v2_in_guest() && !sched_queue_empty(2));
+        gotl[SV(V2)] = 0;
+        todo[SV(V2)] = TD_WFI;
+        run(2, v2_in_wfi);
+        PRE(v2_in_wfi());
+        until = never;
+        for (until_step = steps + n; n != 0U && steps < until_step;)
+            to(2);
+        early += V2->state == VCPU_RUNNING;
+        late += V2->state == VCPU_BLOCKED;
+        lp[2][0].avail++;
+        PRE(inject_msi(&vm[2], 0) == 0);
+        run(2, v3_in_guest);
+        quanta(10, v3_in_guest);
+        PRE(v3_in_guest() && !v2_got_lpi() && lpi_pending(0, 0));
+        set_prop(&vm[2], 0, true, 0xA0U);
+        it_ok(&vm[2], INV, DEV_EMU, 0, 0);
+        quanta(10, v2_got_lpi);
+        CK(36, v2_got_lpi(), "LPI %u, pending %u steps into its WFI and enabled later, does not wake " VN,
+           LPI(0), n, VA(V2));
+    }
+    PRE(early > 1U && late > 1U);           /* both sides of BLOCKED */
+}
+
+/* pCPU2 is kicked again as soon as it took a kick, as by siblings that send
+ * SGIs without end: its loop still leaves the idle window. */
+static void case_idle_pause_flood(void)
+{
+    start_on(&vm[2], 2);
+    run(2, v2_up);
+    PRE(sched_vm_pause(&vm[2]) == 0);
+    run(2, v2_quiesced);
+    run(2, never);
+    PRE(hw[2].asleep && percpu[2].idle_window);
+    flood = 2;
+    gic_kick_pcpu(2);
+    run(2, v2_quiesced);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    run(2, v2_in_guest);
+    CK(60, v2_in_guest(), "kicks without end keep pCPU2 in its idle window");
+    flood = 0;
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -2022,6 +3134,19 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "timer pended by hand, Active", case_hand_active },
     { "timer pended by hand, disabled", case_hand_disabled },
     { "timer pended by hand, enabled late", case_hand_enabled },
+    { "timer pended by hand, disabled by a sibling", case_hand_sibling },
+    { "PMU interrupt pended by hand while idle", case_hand_pmu },
+    { "SPI raised across a reroute, CPU_OFF", case_raise_off },
+    { "SPI raised across a reroute, never on", case_raise_never_on },
+    { "more lines than list registers", case_lines_full },
+    { "CPU_OFF in a line's handler", case_line_off },
+    { "LPI disabled while listed", case_lpi_disable },
+    { "LPI DISCARDed", case_lpi_discard },
+    { "LPI discarded while listed", case_lpi_discard_listed },
+    { "LPIs of a CPU going off", case_lpi_off },
+    { "LPI in a WFI", case_lpi_wfi },
+    { "disabled LPI in a WFI", case_lpi_wfi_disabled },
+    { "idle, kicks without end", case_idle_pause_flood },
 };
 #define NCASE (sizeof(cases) / sizeof(cases[0]))
 static void (*directed)(void);
@@ -2052,6 +3177,7 @@ static void one_run(void)
         (void)rnd(2);
     /* each seed its own mix: what one hides or ends early another shows */
     hot = (u32)rnd(20);
+    gic_w = 2U << rnd(4);
     wdt_mode = (u32)rnd(4) % 3U;            /* half none, then sane, then any load */
     move_w = rnd(2) != 0U ? 60U : 0U;
     svc_gap = rnd(3) == 0U ? 20U : 200U;
@@ -2060,6 +3186,13 @@ static void one_run(void)
     if (pair) {
         memset(vm_configs[1].vcpu_pcpu, 4, sizeof(vm_configs[1].vcpu_pcpu));
         memset(vm_configs[3].vcpu_pcpu, 4, sizeof(vm_configs[3].vcpu_pcpu));
+    }
+    irq_owner_reset();
+    vm_configs[0].ram_pa = (uintptr_t)gram;     /* a launched VM's RAM is the Service VM's */
+    vm_configs[0].mem_size = sizeof(gram);
+    for (u32 i = 2; i < NR_VMS; i++) {
+        vm_configs[i].mem_base = GRAM;
+        vm_configs[i].mem_size = GRAM_SZ;
     }
     for (u32 i = 0; i < IMG_LEN; i++)
         image[i] = (u8)(i * 7U + 1U);
@@ -2165,7 +3298,8 @@ int main(void)
         printf("%s %lu %s", i != 0U ? "," : "", cov[i], cov_name[i]);
     printf("\n");
     for (u32 i = 0; i < C_NR && bad == 0U && n >= 20U && max_steps >= 1000000U; i++)
-        if (cov[i] == 0U && i != C_IDLE_PPI) {     /* rare; a case has it */
+        if (cov[i] == 0U && i != C_IDLE_PPI && i != C_FULL &&     /* rare; a case has them */
+            (i != C_REFUSED || n >= 200U)) {
             printf("FAIL random: no %s: the mix proves nothing about them\n", cov_name[i]);
             bad++;
         }

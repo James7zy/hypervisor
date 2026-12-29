@@ -1153,11 +1153,12 @@ $(BUILD_DIR)/host/stage2_race_test: $(HOST_S2RACE_SRCS) tests/host/stage2_race_a
 HOST_LIFE_SRCS := tests/host/lifecycle_model_test.c $(addprefix hypervisor/, \
     common/sched/sched.c common/sched/sched_q.c common/vm/vm.c common/vm/vm_lifecycle.c \
     common/vm/vcpu_state.c common/timer/hv_timer.c common/irq/virq.c common/io/io_req.c \
-    common/io/mmio.c dm/vwdt.c lib/string.c) $(addprefix hypervisor/arch/arm64/, \
+    common/io/mmio.c common/irq/ptdev.c common/irq/irq_owner.c dm/vwdt.c lib/string.c) \
+    $(addprefix hypervisor/arch/arm64/, \
     guest/vm.c timer/vtimer.c irq/irq_handler.c vmexit/vpsci.c vmexit/vdebug.c vmexit/optee_med.c \
     vgic/vgic.c vgic/vgic_v3_mmio.c vgic/vgic_sgi.c vgic/vgic_lr_place.c vgic/vgic_its.c)
 HOST_LIFE_WRAP := vcpu_arch_load vcpu_arch_resume vcpu_arch_put vcpu_arch_block vcpu_arch_destroy \
-    vcpu_arch_virq_raise vgic_flush vgic_inject_hw sched_wake
+    vcpu_arch_virq_raise vgic_flush vgic_inject_hw sched_wake ptdev_reset_vm ptdev_release_vm
 $(BUILD_DIR)/host/lifecycle_model_test: $(HOST_LIFE_SRCS) hypervisor/arch/arm64/vmexit/vmexit.c \
     tests/host/lifecycle/hook.h tests/host/lifecycle/arch/sysreg.h $(wildcard hypervisor/include/*.h) \
     $(wildcard hypervisor/arch/arm64/*/*.h hypervisor/arch/arm64/include/arch/*.h) \
@@ -1171,7 +1172,7 @@ $(BUILD_DIR)/host/lifecycle_model_test: $(HOST_LIFE_SRCS) hypervisor/arch/arm64/
 	    -Ihypervisor/arch/arm64/vmexit -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include tests/host/lifecycle/hook.h -DLIFE_WFX='"$(abspath $@).wfx.inc"' \
-	    -DCONFIG_NR_CPUS=5 -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=4096 \
+	    -DCONFIG_NR_CPUS=5 -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=4096 -DCONFIG_ARM_SMMUV3 \
 	    -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    $(foreach f,$(HOST_LIFE_WRAP),-Wl,--wrap=$(f)) -o $@ $(HOST_LIFE_SRCS)
 
