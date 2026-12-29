@@ -68,8 +68,9 @@ void gic_ppi_set_active(u32 cpu, u32 intid, bool active);
  *
  * Carries no payload — it neither marks a virtual SGI pending nor publishes
  * any vGIC state. Callers that need the target to observe new shared state
- * must publish and order that state (dsb ish) BEFORE calling. What the target
- * then does with the kick is decided entirely in el2_irq_handler. */
+ * must publish that state BEFORE calling: the DSB that orders it before the
+ * SGI is in here. What the target then does with the kick is decided entirely
+ * in el2_irq_handler. */
 void gic_kick_pcpu(u32 cpu);
 
 /* The EL2 timer's priority; every other physical interrupt has 0xA0. Which of

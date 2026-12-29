@@ -974,7 +974,7 @@ $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/v
     hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) \
-	    -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/irq -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vits_test.c hypervisor/arch/arm64/vgic/vgic_its.c

@@ -89,8 +89,10 @@ static void reset(void)
  * or ICC_SGI0R_EL1 / ICC_ASGI1R_EL1 (!g1) */
 static void send_g(u32 i, u32 j, u64 v, bool g1)
 {
-    percpu[0].cur_vcpu = &vm[i].vcpu[j];
-    percpu[0].cpu_id = cfg[i].vcpu_pcpu[j];
+    for (u32 b = 0; b < cfg[i].nr_vcpus; b++)       /* the targets are current */
+        percpu[cfg[i].vcpu_pcpu[b]].cur_vcpu = &vm[i].vcpu[b];
+    host_this_percpu = &percpu[cfg[i].vcpu_pcpu[j]];
+    host_this_percpu->cur_vcpu = &vm[i].vcpu[j];
     vgic_sgi_trap(v, g1);
 }
 

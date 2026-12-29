@@ -169,13 +169,10 @@ static void lr_clear(struct vm *m, struct vcpu *one, u32 base, u32 mask, bool ac
 
 static void vgic_post_flush(struct vcpu *v)
 {
-    u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
-
     if (v == current_vcpu())
         vgic_flush(v);
-    else if (pcpu != current_vcpu_id())
-        gic_kick_pcpu(pcpu);
-    /* Same pCPU but not current: its next resume flushes it. */
+    else
+        vgic_kick(v);
 }
 
 /* The caller's enable (its unlock is only a store-release) is seen by others

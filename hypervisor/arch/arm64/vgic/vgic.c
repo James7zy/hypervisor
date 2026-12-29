@@ -1042,11 +1042,8 @@ void vgic_pt_settle(struct vm *m, u32 gen)
             continue;           /* no kick for a vCPU that has checked */
         if (v == current_vcpu()) {
             vgic_flush(v);      /* no kick reaches this pCPU */
-        } else if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF &&
-                   __atomic_load_n(&percpu[m->config->vcpu_pcpu[i]].cur_vcpu,
-                                   __ATOMIC_ACQUIRE) == v) {
-            asm volatile("dsb ish" ::: "memory");
-            gic_kick_pcpu(m->config->vcpu_pcpu[i]);    /* its handler flushes */
+        } else if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
+            vgic_kick(v);       /* its handler flushes */
         }
     }
 }
@@ -1098,16 +1095,10 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 
 void vgic_spi_notify(struct vcpu *target)
 {
-    bool local = target == current_vcpu();
-    u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
-
-    if (local)
+    if (target == current_vcpu())
         vgic_flush(target);
-
-    if (!local && __atomic_load_n(&target->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
-        asm volatile("dsb ish" ::: "memory");
-        gic_kick_pcpu(pcpu);
-    }
+    else if (__atomic_load_n(&target->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+        vgic_kick(target);
     sched_wake(target);   /* no-op unless BLOCKED (M11 B2, gate-1 R6) */
     /* OFF target (post-SYSTEM_OFF console focus, M11 slice A): no kick.
      * The pCPU sits in its run loop's OFF-wait with EL2 IRQs masked; a kick
@@ -1185,7 +1176,8 @@ void vgic_restore(struct vcpu *vcpu)
 {
     /* cur_vcpu, stored by the switch, before the binding reads below
      * (pt_check, take()): pairs with ptdev drained's fence, which lets a
-     * vCPU not current go */
+     * vCPU not current go -- and before the clears and pending sets:
+     * vgic_kick sends no kick for a vCPU not current */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     SYSREG_WRITE(ICH_HCR_EL2,  vcpu->arch.ich_hcr_el2);
     SYSREG_WRITE(ICH_VMCR_EL2, vcpu->arch.ich_vmcr_el2);
@@ -1264,7 +1256,7 @@ void vgic_block(struct vcpu *v)
      * wake us. The re-delivery's sched_wake undoes the block.
      * The clears asked of v first: the flush leaves an SPI with a clear on
      * record, and its kick may find another vCPU current. The fence pairs
-     * with vgic_spi_notify's dsb: an SPI pended before v was BLOCKED (no wake)
+     * with vgic_kick's dmb: an interrupt pended before v was BLOCKED (no wake)
      * is seen here, with any clear older than it. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     vgic_lr_clear_asked(v);

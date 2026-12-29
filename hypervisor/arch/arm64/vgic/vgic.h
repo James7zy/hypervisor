@@ -3,6 +3,10 @@
 #define HV_VGIC_H
 
 #include <vm.h>   /* struct vcpu */
+#include <vm_config.h>
+#include <percpu.h>
+#include <gic_v3.h>
+#include <arch/barrier.h>
 
 /* ICC_SRE_EL2: enable the EL2 system-register interface and permit EL1 to
  * use ICC_SRE_EL1. */
@@ -47,8 +51,22 @@ void vgic_inject_spi(struct vcpu *target, u32 intid);
  * clear done, so only the target's own record (lr_clr) still counts. */
 bool vgic_spi_follow(struct vm *m, u32 id);
 /* target's pending set grew: its list refilled if it is current here, else
- * its pCPU kicked; woken if BLOCKED. No vGIC, vITS or spi_lock held. */
+ * vgic_kick; woken if BLOCKED. No vGIC, vITS or spi_lock held. */
 void vgic_spi_notify(struct vcpu *target);
+/* Something was just stored for `t`, not this pCPU's current vCPU (a pending
+ * bit, a clear, an enable): its pCPU is kicked if t is current there. If not,
+ * t looks at its next switch-in (vgic_restore), and a kick would only take
+ * the time of the vCPU that is. Current, not RUNNING: one being switched in
+ * may have looked already, and one waiting in the idle window may go on
+ * without a restore. Wakes nobody: sched_wake kicks for itself. */
+static inline void vgic_kick(const struct vcpu *t)
+{
+    dmb_ish();      /* pairs with vgic_restore's fence: it sees the store, or this sees t */
+    u32 pcpu = t->owner->config->vcpu_pcpu[t->vcpu_idx];
+
+    if (__atomic_load_n(&percpu[pcpu].cur_vcpu, __ATOMIC_ACQUIRE) == t)
+        gic_kick_pcpu(pcpu);
+}
 
 /* The current vCPU's trapped ICC_DIR_EL1 write (vgic.c). */
 void vgic_deactivate(u32 vintid);

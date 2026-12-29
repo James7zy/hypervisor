@@ -8,7 +8,8 @@
  *
  *   1. sender pCPU traps the ICC_SGI1R_EL1 write (ICH_HCR_EL2.TC=1), records
  *      the pending SGI in the *target* vCPU's shared bitmap, and issues a
- *      physical "kick" SGI (BOARD_KICK_SGI) to the target pCPU;
+ *      physical "kick" SGI (BOARD_KICK_SGI) to the target pCPU, if the
+ *      target is current there;
  *   2. the target pCPU takes that physical SGI to EL2, drains its own pending
  *      bitmap, injects each pending vINTID into its own LR, and deactivates
  *      the kick.
@@ -50,8 +51,8 @@ static struct spinlock sgi_lock = SPINLOCK_INIT;
  *   - cur_vcpu of another pCPU: the kick's handler drains it;
  *   - queued RUNNABLE / BLOCKED: resume/load drains it after vgic_restore;
  *     sched_wake requeues a BLOCKED one (and kicks its pCPU).
- * The kick goes to the target's affinity pCPU unconditionally (as before);
- * if that pCPU's cur_vcpu is someone else its drain is a cheap no-op.
+ * No kick if that pCPU's cur_vcpu is someone else (vgic_kick): its drain
+ * would find nothing, and SGIs without end would take that vCPU's time.
  * With one security state (DS=1) ICC_SGI0R_EL1 and ICC_ASGI1R_EL1 raise
  * only the SGIs a target has in Group 0 (IGROUPR0 bit clear); ICC_SGI1R_EL1
  * raises either group (both as KVM does). Group 0 is never delivered (the
@@ -80,7 +81,6 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
             continue;
 
         struct vcpu *t = &m->vcpu[idx];
-        u32 pcpu = m->config->vcpu_pcpu[idx];
 
         if (!g1 && (__atomic_load_n(&m->arch.vgicr[idx].igroupr0, __ATOMIC_RELAXED) &
                     (1U << vintid)) != 0U)
@@ -95,8 +95,7 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
         if (t == sender) {
             vgic_flush(t);         /* self-IPI: no kick needed */
         } else {
-            if (pcpu != current_vcpu_id())
-                gic_kick_pcpu(pcpu);
+            vgic_kick(t);
             sched_wake(t);                  /* no-op unless BLOCKED */
         }
     }
