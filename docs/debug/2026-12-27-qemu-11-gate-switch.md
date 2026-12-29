@@ -9,9 +9,10 @@
 
 | 二进制 | sha256 前 8 位 | 内容 |
 |---|---|---|
-| `qemu-system-aarch64` | bc8c25a5 | 11.1.4 |
+| `qemu-system-aarch64` | ~~bc8c25a5~~ 17eed773 | 11.1.4 + arm-stxr-event、arm-eret-clrex-event（见下） |
 | `qemu-system-x86_64` | 20d535f8 | 11.1.4 + ignne、h317（EVENTINJ 重投）、amdvi-legacy-pt + amdvi-fault-bus |
 
+- 2026-12-28 补：aarch64 换成 17eed773，`/opt/qemu` 指向 `qemu-11.1.4-wfe`（x86_64 不变）。原来的 bc8c25a5 会让 `LDXR` 之后被打断的 WFE 一直睡着，见[事件寄存器](2026-12-28-qemu-wfe-event-register.md)。GitHub CI 的 QEMU 没有这两个补丁。
 - 前三个补丁和 `.github/patches/qemu-11.1.4-x86.patch` 改的是同样的文件（`fpu_helper.c`、`svm_helper.c`、`amd_iommu.c/h`）。两者内容一致，是从文件列表推断的，没有逐行比对。
 - 构建脚本是 `remote-gate/qbuild-faultbus.sh`。`/opt/qemu` 指向 `qemu-11.1.4-faultbus`；`qemu-11.1.4`、`qemu-9.2.4` 留在旁边做对比。
 - 9.2.4 上手工补的 virqrace（`svm_helper.c` 里 VIRQ 位的原子读-改-写）不用再打：11.1.4 已经改用原子操作（[11.1.4 事件日志记录](2026-12-24-qemu-11-amdvi-event-log.md)第 5 节）。
