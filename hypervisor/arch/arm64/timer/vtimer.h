@@ -12,9 +12,10 @@ struct vcpu;
  * offset (CNTVOFF_EL2=0). Must be called before vm_run(). */
 void vtimer_init(void);
 
-/* A blocked vCPU's wake-up (ADR-0041 rule 5): its CNTV deadline as an
- * hv_timer on this pCPU (its affinity pCPU), whose callback is
- * sched_wake. Call at the block site, on that pCPU, masked. */
+/* A blocked vCPU's wake-up (ADR-0041 rule 5): the earlier of its CNTV and
+ * (PPI 30 enabled) CNTP deadlines as an hv_timer on this pCPU (its affinity
+ * pCPU), whose callback is sched_wake. Call at the block site, once both
+ * timers are saved, on that pCPU, masked. */
 void vtimer_wake_arm(struct vcpu *v);
 /* Take v's wake-up off its queue, from any pCPU (reset / destroy: the
  * vCPU is stopped). */
