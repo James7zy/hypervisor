@@ -213,8 +213,9 @@ static int take(struct vm *m, u32 k, const struct pci_pdev *p)
         }
     pci_pt_group(p, &lo, &hi);
     if (iommu_assign_group(m, p->bdf, lo, hi) != 0) {
-        printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, the SMMU refused, or another VM "
-               "holds one of 0x%x-0x%x)\n", (unsigned)m->id, (unsigned)p->bdf, (unsigned)lo, (unsigned)hi);
+        printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, the SMMU refused, read-only RAM, or "
+               "another VM holds one of 0x%x-0x%x)\n", (unsigned)m->id, (unsigned)p->bdf,
+               (unsigned)lo, (unsigned)hi);
         return VM_DEV_EBUSY;
     }
     if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
