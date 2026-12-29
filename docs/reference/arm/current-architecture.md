@@ -307,6 +307,8 @@
 >
 > 2026-12-23 补：上面「BLOCK 分支走不到」已经不成立。TWI 打开时（队列不空），`handle_wfx` 先看这个 vCPU 有没有自己的唤醒源（`wfi_own_wake`：VENG1、CNTV 使能且未屏蔽、PPI 未屏蔽）。有就 block，由 `vtimer_wake_arm` 唤醒；没有才 yield，桩 guest 的 ctxsw、debug 就是靠这种 yield 交出 pCPU 的。两个空闲 Linux vCPU 共用 pCPU 时，WFI 退出从每个 vCPU 每秒约 6500 次（QEMU）/ 4.7 万次（RK3588）降到 0（[arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
 >
+> 2026-12-28 订正：上一条的条件只剩 VENG1，不再看定时器。VENG1=1 就 block，叫醒它的是中断；VENG1=0 而且有人排队才 yield。所以 VENG1=1、在 WFI 前后轮询 CNTP 或内存的 guest，共用 pCPU 时会一直睡到有中断；独占时每 10 ms 的时间片中断仍让它往下走（实时 vCPU 没有时间片，除外）。Linux 的空闲 CPU 没有定时器可等时会停掉 CNTV，两个这样的 vCPU 按旧条件会一直互相 yield。只想交出 pCPU 的桩 guest 用 `svm_yield()`：关掉 CPU 接口再 WFI（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
+>
 > 2026-12-26 补：清 TWI 的条件从“队列空”改为 `sched_idle_may_sleep`：队列空，而且没有欠着的暂停或重启。否则空闲 guest 的 wfi 不陷入，重启写回只能每个时间片做 2 ms（[spec](../../superpowers/specs/2026-12-26-reboot-scrub-idle-neighbour.md)）。
 >
 > **HV-033 修订（2026-12-03）**：采用 ACRN 的 S5 规则，最后一个关机的 VM 让平台断电。`vm_guest_stop` 收到 OFF 事件时检查是否所有 VM 都已关机：没有开着的 vCPU，也没有挂着的重启请求。如果是，调用新的 arch 钩子 `cpu_arch_system_off()`，ARM 上就是通过 SMC 发 PSCI SYSTEM_OFF，QEMU 随之退出。S3（SYSTEM_SUSPEND）仍不支持。见
@@ -335,7 +337,7 @@
 > vCPU1 共享 pCPU1（`vcpu_pcpu = {0, 1}`），协作式轮转（WFI 让出），pCPU2/3 空闲（`-smp 4`
 > 保留）。跨 VM 切换保存 EL1 集、vGIC、vtimer 与 FP/SIMD（ADR-0019/0020）。调度器细节以
 > ADR-0018/0019 与 M11 spec 为准。
-> 2026-12-23 补：Linux vCPU 的空闲 WFI 现在 block，不再让出（见上面 HV-034 修订后的补记）。
+> 2026-12-23 补：Linux vCPU 的空闲 WFI 现在 block，不再让出（见上面 HV-034 修订后的补记）。2026-12-28 补：定时器停着时也一样。
 >
 > **M11 片 D 修订（2026-11-07）**：协作轮转之上加了 10 ms 时间片抢占。tick 与背景 vtimer
 > 共用 CNTHP（PPI 26），`el2_timer_rearm()` 是唯一重编程点，取 min(量子到期, 背景最早期限)；
@@ -796,7 +798,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   2026-12-27 再补：~~记着的清除在副本离开 LR 时随它带走~~ 搬动副本的一方只看 `lr_clr`、不取走。记录只由三处结束：所属 pCPU 执行它（`vgic_lr_clear_asked`：kick、换入，以及新加的阻塞和 CPU_OFF 开头），新的 raise 撤回它，`vgic_init` 在 `vgic_lock` 内清空它。flush 不取记录未执行的 SPI，留在集合里等执行后的那次 flush。CPU_OFF 时 LR 里的 SPI 也先放回自己的集合，由同一次扫描转交；~~沿路由继续的只有 SPI~~，LPI 只转交一跳。见[清除之后仍投递](../../superpowers/specs/2026-12-27-vgic-late-clear.md)。
   2026-12-28 补：改路由和 CPU_OFF 都用 `vgic_spi_follow` 搬 SPI：读路由、从别的 vCPU 的集合取走、放进目标的集合，整跳在 VM 的 `vgic_lock` 内（锁序 `vgic_lock` → `spi_lock`，一次一把），与 ICPENDR 互斥，所以不再看 `lr_clr`，也没有第二跳；目标也在下线时留在它的集合里，由下一次改路由带走。通知（`vgic_spi_notify`）在锁外。见[SPI 转交的缺口](../../superpowers/specs/2026-12-28-spi-handover-gaps.md)。
   `CPU_ON` 可以再把它拉起。
-- 2026-12-28 补：`PSCI_CPU_SUSPEND` 写下 BLOCKED 并保存之后重查 LR、`vgic_spi_any` 和 `sgi_pending`，有就自己唤醒、重新入队，和陷入的 WFI 一样；有未使能的待决中断时因此立即返回。阻塞时的 vGIC 步骤在 `vgic_block`（`vcpu_arch_block` 调它）。guest 写使能或分组后，先 `dmb ish` 再看待决集合；`gic_ack_irq` 读 IAR 后 `dsb sy; isb`。`vgic_flush` 先把已禁用的副本撤回待决集合，`dmb ish`，再取中断。睡着的 vCPU 待决集合为空，往里加东西的一方除了 kick 还要 `sched_wake`：MOVI、PMU 溢出也是；ICACTIVER 同样唤醒，因为清除 Active 会引出新中断。见[唤醒与使能的内存序](../../superpowers/specs/2026-12-28-sched-wake-order.md)。
+- 2026-12-28 补：`PSCI_CPU_SUSPEND` 写下 BLOCKED 并保存之后重查 LR、`vgic_spi_any` 和 `sgi_pending`，有就自己唤醒、重新入队，和陷入的 WFI 一样；有未使能的待决中断时因此立即返回。阻塞时的 vGIC 步骤在 `vgic_block`（`vcpu_arch_block` 调它）。guest 写使能或分组后，先 `dmb ish` 再看待决集合；`gic_ack_irq` 读 IAR 后 `dsb sy; isb`。`vgic_flush` 先把已禁用的副本撤回待决集合，`dmb ish`，再取中断。睡着的 vCPU 待决集合为空，往里加东西的一方除了 kick 还要 `sched_wake`：MOVI、PMU 溢出也是；ICACTIVER 同样唤醒，因为清除 Active 会引出新中断。见[唤醒与使能的内存序](../../superpowers/specs/2026-12-28-sched-wake-order.md)。陷入的 WFI 不能少了这次重查：之后使能一个已经待决的 SPI，或打开分发器放行一个 SGI，最多 kick 这个 pCPU，叫不醒不是当前 vCPU 的那个（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
 - `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
   lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由
   hypervisor 自己重建（§2 的 HV-047 修订）。
@@ -818,7 +820,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 ## 8. 尚未实现与已知缺陷
 
 - **调度器已带抢占（M11 片 D，2026-11-07）**：10 ms 量子，`CNTHP` 到期后由 `sched_loop`
-  换下（ADR-0021）；协作 WFI 让出仍是常态路径（2026-12-23 补：现在只对没有自己唤醒源的 vCPU 成立，主要是桩 guest；Linux 的空闲 WFI 会 block，见 [arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。hypervisor 自身仍 `-mgeneral-regs-only`；
+  换下（ADR-0021）；协作 WFI 让出仍是常态路径（2026-12-23 补：现在只对没有自己唤醒源的 vCPU 成立，主要是桩 guest；2026-12-28 订正：只对 VENG1=0 的 vCPU 成立，见 [wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)；Linux 的空闲 WFI 会 block，见 [arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。hypervisor 自身仍 `-mgeneral-regs-only`；
   guest FP/SIMD 由切换路径急切保存（ADR-0020）。已知边界：量子固定、无优先级（只保证
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **DM 与 VM 一一对应**：HSM 每个 VM 一个 io_req 消费者，几个 VM 的 DM 可以同时运行（[每 VM 一个消费者一片](../../superpowers/specs/2026-12-13-hsm-per-vm-consumers.md)）；DM 被 SIGKILL 后它拉起的 VM 无人处理（2026-12-24 补：可以用 `hyper-dm --vmid N --reclaim` 销毁它、收回 RAM，但不能接管设备，见[报告](../../reports/2026-12-24-dm-reclaim.md)）；两次 lifeline 事件之间会合并。2026-12-26 补：DM 模式的消费者只有附着它的 fd 能 WAIT、STOP，只有取走 slot 的 fd 能 COMPLETE；测试用的 MEM_CHECK、IO_PROBE 在 Service VM 里回 EPERM（[HSM 随机测试](../../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)）。

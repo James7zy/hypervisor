@@ -60,3 +60,5 @@ sequenceDiagram
   期修正（RUNNING 的 vCPU 不在队列），已在 B1 plan 修订与日报记录。
 
 > 2026-12-23 补：WFI 不再总是让出点。有其他 vCPU 排队时，有自己唤醒源的 vCPU 的 WFI 会 block，只有没有唤醒源的 vCPU（桩 guest）才让出（[arm-wfi-block](../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
+>
+> 2026-12-28 订正：“有自己的唤醒源”现在只看 CPU 接口（`ICH_VMCR_EL2.VENG1`），定时器停着也 block。YIELD 边仍保留，只给 VENG1=0 的 vCPU 用（[wfx-exit-jump](../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。

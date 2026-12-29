@@ -92,3 +92,4 @@
   - 首轮的结果：tee、tee_clients rc=2，dm_tee rc=1。xtest2 返回 rc=0，但其实有 4 个子测试失败（regression_1006/1008.2/1016 报 `TEEC_ERROR_OUT_OF_MEMORY`），这是 flash.bin 的已知限制，基线固件是 flash-g2.bin。
   - 首轮的日志另存为 `optee-*.stale-path.log` 和 `optee-xtest2.flash-bin.log`。
 - **已知缺口**：CNTP 不在唤醒源里；`ponytail:` 注释写明的 yield 残余；optee-run.sh 对 xtest2 总是返回 0，失败只能看日志。
+  - 2026-12-28 补：yield 残余已修。板上和 QEMU 上都看到两个停了定时器的空闲 vCPU 来回让，现在只看 VENG1，`ponytail:` 注释已删（[wfx-exit-jump](2026-12-28-wfx-exit-jump.md)）。

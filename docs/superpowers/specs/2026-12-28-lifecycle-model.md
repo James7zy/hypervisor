@@ -165,7 +165,7 @@ BLOCKED 的 vCPU 放手后，由 `vtimer_wake_arm` 的 EL2 定时器唤醒，不
 | 必须抓到，默认参数 | 确认时不放手（34/40）；确认时留着 `cur_vcpu`（32）；exclude 时留着（20）；去掉 vtimer 的 NULL 分支（17，崩溃）；vtimer PPI 同时 deactivate（17）；去掉看门狗下限（5）；CPU_ON 不入队（36）、不 kick（21）、不清 `launched`（18）、不设 x0（39）、ON_PENDING 当成功（35）、不查 `stopping`（1，长跑 55/100）；resume 漏掉 ON_PENDING（1，长跑 15/100）；CPU_SUSPEND 不复查（5）；不装唤醒定时器（33）；定时器不编程（34）；到期不重编程（40）；reset 不查暂停（24）；重启不理会 resume（5）；停机不设 `leaving`（12）；OFF 后 kick 直接返回（7）；`vcpus_off` 留着 `launched`（39）；切换时不 `put`（34）；清理 RAM 漏尾部（27）；查询不看确认（30）；确认时不忘 `prev`（74b5b34c 上 30/40，另有定向用例） |
 | 必须抓到，只有长跑能抓 | 停机不 kick（49/100）；停机不在 `on_claim` 下（17）；不要 `on_claim`（8）；唤醒不 kick（4） |
 | 必须抓到，由定向用例抓 | 取出时不查绑定；`sched_loop` 入口不清 `cur_vcpu`；维护中断在没有当前 vCPU 或它已停掉时不写 `ICH_HCR_EL2`；resume 不使能 PMU 的 PPI；看门狗下限改成 50 µs 或 1 ms |
-| 抓不到，不要求 | idle 前不查重启或暂停（未处理的 kick 会唤醒 WFI）；不删唤醒定时器（只多一次空唤醒）；exclude 不入队（`pause_confirmation_test` 能抓到，实测）；`sched_loop` 开头的绑定检查和 `restart_poll` 的“忘记”（后备）；WFI 的几处复查和 vtimer 的 `sched_wake`（按源码有第二条路径，没有证明等价） |
+| 抓不到，不要求 | idle 前不查重启或暂停（未处理的 kick 会唤醒 WFI）；不删唤醒定时器（只多一次空唤醒）；exclude 不入队（`pause_confirmation_test` 能抓到，实测）；`sched_loop` 开头的绑定检查和 `restart_poll` 的“忘记”（后备）；WFI 的几处复查和 vtimer 的 `sched_wake`（按源码有第二条路径，没有证明等价）。2026-12-28 补：陷入的 WFI 在 BLOCKED 之后的重查现在有定向用例守着，去掉或挪到 BLOCKED 之前都会失败；它不是多余的（[wfx-exit-jump](2026-12-28-wfx-exit-jump.md)） |
 
 ## 门禁
 
