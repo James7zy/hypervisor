@@ -133,8 +133,8 @@ sequenceDiagram
 
 ## 4. 为什么 eret 之前不能解开 EL2 IRQ 屏蔽
 
-`vectors.S` 的 current-EL IRQ 入口仍指向 `panic_vector`。若在 `eret` 前执行
-`daifclr`，pending IRQ 可能在那一条指令的窗口被当作 **EL2 当前级 IRQ** 接走并 panic。
+~~`vectors.S` 的 current-EL IRQ 入口仍指向 `panic_vector`。~~ 2026-12-29 订正：该入口是 `el2_irq_entry`，只服务 `idle_window` 期间的窗口（`sched_loop` 空闲时），返回时置 SPSR 的 I 位，所以一次最多接一个中断。若在 `eret` 前执行
+`daifclr`，pending IRQ 可能在那一条指令的窗口被当作 **EL2 当前级 IRQ** 接走，~~并 panic~~ 异常进入会覆盖刚写好的 `ELR_EL2` / `SPSR_EL2`，随后的 `eret` 就不再回到 guest。
 
 保持 EL2 的 IRQ mask，直接 `eret` 即可：`HCR_EL2.IMO=1` 会把 guest 运行期间的物理
 IRQ 路由到 Lower-EL IRQ 向量 `+0x480`。guest 的虚拟 IRQ 是否可见则另受 guest PSTATE

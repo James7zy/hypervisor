@@ -125,6 +125,7 @@ sequenceDiagram
 
 2026-12-28 补：图里 D 的各步原先有两步在放锁之后做，中间来的 ICPENDR 清不到手里的副本。CPU_OFF 和迟到的 raise（`off_move`）也用 `vgic_spi_follow`，
 因此调 `vgic_inject_spi` 时不得持 `vgic_lock`、`pt_lock` 或 `spi_lock`。见[SPI 转交的缺口](../../superpowers/specs/2026-12-28-spi-handover-gaps.md)。
+同日补：迟到的 raise 不只看 `lr_off`，目标是 `VCPU_OFF` 就转交。从未上线的 vCPU `lr_off` 为假，SPI 会留在没人看的集合里（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F3）。
 
 `stats.line` 在 `vcpu_arch_virq_raise` 计数，搬移不算新注入。
 
@@ -155,6 +156,11 @@ handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉
 `dsb sy`、**再读一次标志**，已变成使能就重新打开。写标志的只有 guest 对使能寄存器的写和
 `vgic_init`（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P1）。
 
+同日补（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F1、F2）：应答会带走物理 PPI 的 pending，所以手工置位的中断没送达就要补回去。
+PPI 27：`timer_ppi_pend` 只在列入 LR0 时清；已屏蔽的分支重新置物理 pending，等 `ISENABLER0`。
+PPI 23：没有当前 PMU vCPU 时，关掉物理 PPI 之后重新置 pending，由这个 vCPU 的 resume 打开；fresh load 清掉（`vgic_pmu_reset`）。
+两处物理 PPI 都关着，不会风暴。
+
 ## 4. SPI：锁、发布与跨核通知
 
 物理 PL011 由 EL2 独占。`console_rx_drain()` 排物理 FIFO，并按 shell / 焦点 VM
@@ -178,7 +184,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 
 - **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `vgic_spi_notify` 的 `dsb ish` 与 `vgic_block` 开头的全屏障配对。
 - **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
-- **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。
+- **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。2026-12-28 补：LPI 也撤回（`spi_enabled` 对 LPI 读配置缓存）。INV / INVALL 之后让每个 vCPU flush，所以刚关掉的 LPI 回到待决集合（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F4）。Pending+Active 的副本不撤回。DISCARD、CLEAR 在每个 vCPU 的 `lpi_drop` 里置位，之后离开 LR 的副本丢掉，不回集合；再次列入时清位（同一 spec F6）。
 - **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒。2026-12-28 补：不必唤醒，是因为 WFI 和 CPU_SUSPEND 在写下 BLOCKED 之后重查待决集合，有未使能的待决中断就不睡；这次重查不能去掉（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
   同日补（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）：重查是 `vgic_must_wake`，也看手工置位的 PPI 27。它未使能或 Active 时不算，否则 vCPU 会和邻居来回让；所以使能 PPI 27 是上面“不必唤醒”的例外，写 ISENABLER0 的一方要唤醒。没有当前 vCPU 时的 PMU 溢出，由 PPI 23 的处理函数唤醒绑定在本 pCPU 的 PMU vCPU。
 - **kick**：发送前 `dsb ishst`；接收方读 IAR 后 `dsb sy; isb`，因为一次应答可能合并了后到的 kick。
