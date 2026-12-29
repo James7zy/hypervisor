@@ -330,6 +330,9 @@ static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
 {
     u32 id = w & 0xFFFFU;
 
+    if (id >= VGIC_LPI_BASE)            /* by DISCARD or CLEAR (lpi_unpend) */
+        return (v->owner->arch.its.lpi_drop[v->vcpu_idx][(id - VGIC_LPI_BASE) / 64U] &
+                (1ULL << (id % 64U))) != 0ULL;
     if (id < 32U || id >= 1020U)
         return false;
     for (u32 i = 0; i < *ncl; i++)
@@ -458,6 +461,9 @@ void vgic_flush(struct vcpu *v)
 
         if (id >= 32U || (want[i] >> 16) != 0U)     /* the PMU's PPI too */
             pend_set(v, id, false);
+        if (id >= VGIC_LPI_BASE)                    /* a new one: not cleared yet */
+            v->owner->arch.its.lpi_drop[v->vcpu_idx][(id - VGIC_LPI_BASE) / 64U] &=
+                ~(1ULL << (id % 64U));
     }
     spin_unlock(&v->arch.spi_lock);
 

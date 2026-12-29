@@ -354,6 +354,9 @@ struct vits {
      * vCPU's spi_lock like spi_pend; here, not in struct vcpu_arch, so the
      * pinned vcpu offsets stay. */
     u64 lpi_pend[VCPUS_PER_VM][VGIC_LPI_WORDS];
+    /* DISCARDed or CLEARed since that vCPU last listed it, likewise: a copy
+     * leaving its list registers is dropped (lr_clr_drop). */
+    u64 lpi_drop[VCPUS_PER_VM][VGIC_LPI_WORDS];
     u32 dropped;                    /* MSIs the tables did not translate */
     u32 cmd_err;                    /* commands skipped: unsupported or bad */
 };

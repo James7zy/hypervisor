@@ -185,7 +185,9 @@ static void cfg_load(struct vm *m, u32 first, u32 n)
     }
 }
 
-/* Drop LPI `intid`'s pending state on every vCPU (DISCARD). */
+/* Drop LPI `intid`'s pending state on every vCPU (DISCARD, CLEAR). A copy in
+ * a list register may still be delivered, as one already delivered, but does
+ * not come back from there to the pending set (lpi_drop). */
 static void lpi_unpend(struct vm *m, u32 intid)
 {
     u32 n = intid - VGIC_LPI_BASE;
@@ -195,6 +197,7 @@ static void lpi_unpend(struct vm *m, u32 intid)
         __atomic_store_n(&m->arch.its.lpi_pend[i][n / 64U],
                          m->arch.its.lpi_pend[i][n / 64U] & ~(1ULL << (n % 64U)),
                          __ATOMIC_RELAXED);
+        m->arch.its.lpi_drop[i][n / 64U] |= 1ULL << (n % 64U);
         spin_unlock(&m->vcpu[i].arch.spi_lock);
     }
 }
@@ -472,6 +475,7 @@ void vits_vm_init(struct vm *m)
     its->propbaser = vits_table_attrs(0ULL, VITS_GICR_INNER, VITS_GICR_OUTER);
     __builtin_memset(its->lpi_cfg, 0, sizeof(its->lpi_cfg));
     __builtin_memset(its->lpi_pend, 0, sizeof(its->lpi_pend));
+    __builtin_memset(its->lpi_drop, 0, sizeof(its->lpi_drop));
     __builtin_memset(its->lpi_to, 0, sizeof(its->lpi_to));
     its->dropped = its->cmd_err = 0;
 }
