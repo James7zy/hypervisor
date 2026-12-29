@@ -280,10 +280,10 @@ static void startup_ipi(struct vm *m, u32 i, u32 icr_lo, u32 vector)
                 sched_wake(t);
             } else if (st == VCPU_OFF) {
                 startup_word_take(t, w);            /* parked since `off` was read */
-            } else if (t != current_vcpu()) {
+            } else if (st == VCPU_RUNNING && t != current_vcpu()) {
                 cpu_arch_kick(m->config->vcpu_pcpu[i]);
             } else {
-                /* a self-INIT: its own next entry takes it */
+                /* its next entry takes it; its pCPU may be running another VM */
             }
             break;
         case VLAPIC_SU_LATCH:
