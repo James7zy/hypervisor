@@ -5,8 +5,8 @@
  * s2_table.c, iommu.c, smmuv3.c; the TLBs that cache their tables are the
  * model of stage2_hw_model.h, fed by the product's own instructions. One
  * thread, so a seed always runs the same steps: a memory region call (often
- * a bad one), a create, destroy, start, pause, resume, or a device assigned
- * or taken back; then guests, devices and EL2 use the maps. Before each
+ * a bad one), a create, destroy, start, pause, resume, reset, a reboot of
+ * VM1, or a device assigned or taken back; then guests, devices and EL2 use the maps. Before each
  * instruction, allocation and free of the product any pCPU or device may
  * walk the tables as they are. Checked:
  *   I1 a VM's tables hold what it was given, not a page more or less;
@@ -24,7 +24,10 @@
  *   I9 a VM with a read-only page in its RAM window has no device: whichever
  *      comes second, page or device, gets EBUSY. A blocked device counts,
  *      and so does a page since taken back or made writable, until the VM
- *      is destroyed.
+ *      is destroyed;
+ *   I10 a reset leaves a CREATED, unpaused VM, every vCPU off, and all of
+ *      the above as it was: pages, windows, devices, I9's record. It wins
+ *      over a reboot VM1 asked for, which leaves only VM1's own RAM.
  * Not modelled: weak memory order; execution (the TLB model has no X, I1
  * checks it in the tables); the static VMs' domains; BARs; FWB; 1 GB blocks;
  * VTCR_EL2, so a wrong PA size or start level is not seen here.
@@ -54,6 +57,7 @@ static u32 held[NR_VMS][RAM0 / PG];     /* how often a VM has a page of VM0's RA
 static u64 mmio_len[NR_VMS];
 static bool ram_ro[NR_VMS];             /* had read-only RAM since its create */
 static bool was_ro[NR_VMS];             /* ... in a life before this one */
+static bool reset_ro[NR_VMS];           /* ... and was reset since */
 static struct { u32 vm; bool blocked; } dev[2];
 
 static u64 seed, stepno;
@@ -63,6 +67,7 @@ static char doing[160];
 /* what the seeds together did, in memory they share */
 enum { C_MAP, C_UNMAP, C_PROTECT, C_BADOP, C_CREATE, C_DESTROY, C_ASSIGN, C_DEASSIGN, C_ACCESS, C_DMA,
        C_LOOKUP, C_CLEAN, C_BLOCK, C_BIG, C_RO_MAP, C_RO_PROTECT, C_RO_BLOCKED, C_RO_ASSIGN, C_RO_AGAIN,
+       C_RESET, C_RESET_DEV, C_RESET_RO, C_RESET_VM1, C_REBOOT, C_OVERRULED,
        C_GAP_TYPE, C_NR };
 enum { OK_, NOPAGE, BUSY, REFUSED, HOWS };
 static u64 (*cov)[HOWS];
@@ -453,10 +458,62 @@ static void region(u32 t)
     maybe_blocked(t, nopage);
 }
 
+/* EMPTY now, with nothing of its last life */
+static void emptied(u32 t)
+{
+    for (u32 s = 0; s < NSLOT; s++)
+        set(t, s, (struct page){ 0, 0 });
+    for (u32 d = 0; d < 2U; d++)
+        if (dev[d].vm == t)
+            dev[d].vm = 0;
+    was_ro[t] = was_ro[t] || ram_ro[t];
+    ram_ro[t] = reset_ro[t] = false;
+}
+
+static void check_reset(u32 t)
+{
+    CHECK(vm[t].lc == VM_LC_CREATED && (vm[t].pause_state & 1U) == 0U, "I10: VM%u in state %u, %spaused", t,
+          (u32)vm[t].lc, (vm[t].pause_state & 1U) != 0U ? "" : "not ");
+    CHECK(vm[t].restart == 0U, "I10: VM%u's own reboot is still asked for", t);
+    for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++)
+        CHECK(vm[t].vcpu[j].state == VCPU_OFF && !vm[t].vcpu[j].launched, "I10: VM%u's vCPU%u goes on", t, j);
+}
+
+/* VM1's guest asks for a reset: the hypervisor takes it down, restores its
+ * RAM in steps and starts it, with no hypercall. */
+static void reboot(void)
+{
+    u64 nopage = n[N_ENOMEM];
+    int rc;
+
+    (void)hc(HC_VM_RESUME, 1, 0);       /* a paused one does not run */
+    vm_guest_stop(&vm[1], VM_LIFELINE_GUEST_RESET);
+    park(1, true);
+    if (rnd(4) == 0U) {                 /* the Service VM's reset wins */
+        CHECK(call(HC_VM_RESET, 1, 0, 0, 0, 0) == HC_OK, "I2: no reset of VM1, which asked for one");
+        check_reset(1);
+        cov[C_OVERRULED][OK_]++;
+        return;
+    }
+    at_step = speculate;
+    rc = vm_restart(&vm[1]);
+    at_step = NULL;
+    CHECK(rc == VM_LC_EBUSY && vm[1].lc == VM_LC_EMPTY, "I10: VM1's reboot: %d, state %u", rc, (u32)vm[1].lc);
+    emptied(1);
+    CHECK(hc(HC_VM_RESET, 1, 0) == HC_EBUSY, "I2: reset while its RAM is restored");
+    at_step = speculate;
+    while (bad == 0U && (rc = vm_restart(&vm[1])) == VM_LC_EBUSY)
+        ;
+    at_step = NULL;
+    CHECK(rc == VM_LC_OK ? vm[1].lc == VM_LC_STARTED : n[N_ENOMEM] != nopage, "I10: VM1's reboot: %d, state %u",
+          rc, (u32)vm[1].lc);
+    cov[C_REBOOT][rc == VM_LC_OK ? OK_ : NOPAGE]++;
+}
+
 static void lifecycle(u32 t)
 {
     u64 nopage = n[N_ENOMEM];
-    u32 i = (u32)rnd(2), k = (u32)rnd(12);
+    u32 i = (u32)rnd(2), k = (u32)rnd(13);
     u8 lc = (u8)vm[t].lc;
     s64 rc;
 
@@ -467,13 +524,7 @@ static void lifecycle(u32 t)
             CHECK(lc == VM_LC_EMPTY || (lc == VM_LC_STARTED && !quiet(t)), "I2: destroy: %lld", rc);
             return;
         }
-        for (u32 s = 0; s < NSLOT; s++)
-            set(t, s, (struct page){ 0, 0 });
-        for (u32 d = 0; d < 2U; d++)
-            if (dev[d].vm == t)
-                dev[d].vm = 0;
-        was_ro[t] = was_ro[t] || ram_ro[t];
-        ram_ro[t] = false;
+        emptied(t);
         cov[C_DESTROY][OK_]++;
     } else if (k == 1U || (k < 6U && lc == VM_LC_EMPTY)) {
         u64 len = PG * 512U * rnd(3);
@@ -493,6 +544,22 @@ static void lifecycle(u32 t)
     } else if (k < 6U) {
         if (lc == VM_LC_STARTED)
             park(t, rnd(6) != 0U);
+    } else if (k == 12U && t == 1U && lc == VM_LC_STARTED && rnd(3) != 0U) {
+        reboot();
+    } else if (k == 12U) {
+        if (rnd(3) != 0U)
+            return;
+        s64 ans = lc != VM_LC_STARTED ? HC_EINVAL : quiet(t) ? HC_OK : HC_EBUSY;
+
+        rc = call(HC_VM_RESET, t, 0, 0, 0, 0);
+        CHECK(rc == ans, "I2: reset: %lld, reference %lld", rc, ans);
+        cov[C_RESET][rc == HC_OK ? OK_ : rc == HC_EBUSY ? BUSY : REFUSED]++;
+        if (rc != HC_OK)
+            return;
+        check_reset(t);
+        reset_ro[t] = ram_ro[t];
+        cov[C_RESET_DEV][OK_] += owns(t, true);
+        cov[C_RESET_VM1][OK_] += t == 1U;
     } else if (k == 6U) {
         if (dev[i].vm == 0U)
             return;
@@ -506,6 +573,7 @@ static void lifecycle(u32 t)
         if (lc == VM_LC_CREATED && ram_ro[t]) {
             CHECK(rc == HC_EBUSY, "I9: device %u for VM%u, which has read-only RAM: answer %lld", i, t, rc);
             cov[C_RO_ASSIGN][REFUSED]++;
+            cov[C_RESET_RO][REFUSED] += reset_ro[t];
             return;
         }
         CHECK(rc == HC_OK ? lc == VM_LC_CREATED : lc != VM_LC_CREATED || n[N_ENOMEM] != nopage,
@@ -598,12 +666,13 @@ static void el2(void)
 /* ---- main ------------------------------------------------------------------ */
 int __real_pg_pool_init(struct pg_pool *p, void *mem, u32 npages);
 int __wrap_pg_pool_init(struct pg_pool *p, void *mem, u32 npages);
-/* A page for the STEs and up to 9 for two domains: with 6, as often as not
- * a device is blocked; with 10, hardly ever. */
+/* A page for the STEs and up to 9 for two domains: 4 to 10, so that some
+ * seeds often lack one for a domain, at the assign or later (the device is
+ * blocked then), and others hardly ever. */
 int __wrap_pg_pool_init(struct pg_pool *p, void *mem, u32 npages)
 {
     if ((u64)(uintptr_t)mem < BOARD_S2_POOL_PA)
-        npages = 6U + (u32)(seed % 5U);
+        npages = 4U + (u32)(seed % 7U);
     return __real_pg_pool_init(p, mem, npages);
 }
 
@@ -657,7 +726,10 @@ static bool reached(bool need)
         [C_CLEAN] = { "clean", 1 }, [C_BLOCK] = { "device-blocked", 1 }, [C_BIG] = { "2mb-block", 1 },
         [C_RO_MAP] = { "ro-map-with-device", 8 }, [C_RO_PROTECT] = { "ro-protect-with-device", 8 },
         [C_RO_BLOCKED] = { "ro-with-blocked-device", 8 }, [C_RO_ASSIGN] = { "assign-with-ro", 8 },
-        [C_RO_AGAIN] = { "assign-after-ro-vm", 1 },
+        [C_RO_AGAIN] = { "assign-after-ro-vm", 1 }, [C_RESET] = { "reset", 0xD },
+        [C_RESET_DEV] = { "reset-with-device", 1 }, [C_RESET_RO] = { "assign-with-ro-after-reset", 8 },
+        [C_RESET_VM1] = { "reset-static", 1 }, [C_REBOOT] = { "reboot", 1 },
+        [C_OVERRULED] = { "reboot-overruled", 1 },
         [C_GAP_TYPE] = { "gap:dma-wb-to-nc", 1 },
     };
     bool ok = true;

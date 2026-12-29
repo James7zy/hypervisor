@@ -9,10 +9,12 @@
 #define STAGE2_HW_MODEL_H
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -139,7 +141,6 @@ static struct {
     u32 cons;
     u64 p_ste, p_vm;                    /* what a CMD_SYNC will drop: StreamIDs, VMIDs (bits) */
 } smmu;
-static bool answering;                  /* smmu_main runs, for the init */
 
 /* own ticket lock: the product's is a step of the model */
 static void tlb_lock(struct tlb *t)
@@ -406,8 +407,8 @@ static void tlbi(const char *op)
 
 /* The command written since. The SMMU takes it at the PROD write, which is
  * no instruction the model sees: taken here, at the dsb before it, and the PROD
- * write is checked at the next command. (Not in the init: a second try
- * starts PROD over.) An invalidation takes effect at the CMD_SYNC. */
+ * write is checked at the next command. An invalidation takes effect at the
+ * CMD_SYNC. */
 static void smmu_take(void)
 {
     u64 *q = (u64 *)(BOARD_SMMU_MEM_PA + 0x2000U), *c;
@@ -416,8 +417,7 @@ static void smmu_take(void)
     while ((c = &q[(smmu.cons & ((1U << SMMU_CMDQ_LOG2) - 1U)) * 2U])[0] != 0U) {
         u32 prod = *(volatile u32 *)(BOARD_SMMUV3_BASE + 0x98U);
 
-        CHECK(__atomic_load_n(&answering, RLX) || prod == smmu.cons,
-              "SMMU command %u written with PROD at %u", smmu.cons, prod);
+        CHECK(prod == smmu.cons, "SMMU command %u written with PROD at %u", smmu.cons, prod);
         switch (c[0] & 0xFFU) {
         case 0x03: smmu.p_ste |= 1ULL << ((c[0] >> 32) & 63U); break; /* CFGI_STE */
         case 0x04: smmu.p_ste = ~0ULL; break;                       /* CFGI_ALL */
@@ -710,15 +710,24 @@ static s64 hc(u32 id, u64 t, u64 a1)
 /* ---- set up ---------------------------------------------------------------- */
 #define SREG(o) (*(volatile u32 *)(BOARD_SMMUV3_BASE + (o)))
 
-/* the SMMU acknowledges CR0 and GBPA; only the init waits for that */
-static __attribute__((no_sanitize_thread)) void *smmu_main(void *arg)
+/* The SMMU acknowledges CR0 and GBPA, which only the init waits for: its
+ * register page is read-only then, so a write faults, runs alone (EFLAGS.TF)
+ * and is answered before the driver's next instruction. */
+static __attribute__((no_sanitize_thread)) void smmu_answer(int sig, siginfo_t *si, void *ctx)
 {
-    (void)arg;
-    while (__atomic_load_n(&answering, RLX)) {
-        SREG(0x24) = SREG(0x20);
-        SREG(0x44) &= ~(1U << 31);
+    greg_t *fl = &((ucontext_t *)ctx)->uc_mcontext.gregs[17];    /* REG_EFL */
+
+    if (sig == SIGSEGV) {
+        if ((uintptr_t)si->si_addr - BOARD_SMMUV3_BASE >= PG)
+            (void)signal(SIGSEGV, SIG_DFL);     /* not ours: fault again, for real */
+        (void)mprotect((void *)BOARD_SMMUV3_BASE, PG, PROT_READ | PROT_WRITE);
+        *fl |= 0x100;
+        return;
     }
-    return NULL;
+    SREG(0x24) = SREG(0x20);
+    SREG(0x44) &= ~(1U << 31);
+    (void)mprotect((void *)BOARD_SMMUV3_BASE, PG, PROT_READ);
+    *fl &= ~0x100;
 }
 
 static void map_at(u64 pa, size_t len)
@@ -732,7 +741,7 @@ static void map_at(u64 pa, size_t len)
 
 static void setup(void)
 {
-    pthread_t th;
+    struct sigaction sa = { .sa_sigaction = smmu_answer, .sa_flags = SA_SIGINFO }, segv, trap;
 
     map_at(POOLS, 2U * MB2);
     map_at(BOARD_SMMUV3_BASE, 0x20000U);
@@ -750,13 +759,12 @@ static void setup(void)
         }
     }
     io_req_pages_init(NR_VMS);
-    answering = true;
-    CHECK(pthread_create(&th, NULL, smmu_main, NULL) == 0, "no thread");
-    /* again if a busy host ran that thread too late */
-    for (u32 i = 0; i < 1000U && !iommu_arch_present(); i++)
-        smmuv3_init();
-    __atomic_store_n(&answering, false, RLX);
-    (void)pthread_join(th, NULL);
+    CHECK(sigaction(SIGSEGV, &sa, &segv) == 0 && sigaction(SIGTRAP, &sa, &trap) == 0 &&
+          mprotect((void *)BOARD_SMMUV3_BASE, PG, PROT_READ) == 0, "no answers from the SMMU");
+    smmuv3_init();
+    (void)mprotect((void *)BOARD_SMMUV3_BASE, PG, PROT_READ | PROT_WRITE);
+    (void)sigaction(SIGSEGV, &segv, NULL);
+    (void)sigaction(SIGTRAP, &trap, NULL);
     CHECK(iommu_arch_present(), "the SMMU did not come up");
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         CHECK(vm_create(&vm[i], &vm_configs[i]) == VM_LC_OK, "VM%u not created", i);
