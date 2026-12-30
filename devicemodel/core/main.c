@@ -43,6 +43,7 @@ static void on_signal(int sig)
 {
     (void)sig;
     stop_requested = 1;     /* and the blocking wait returns EINTR */
+    dm_log_wait(0);         /* a line nobody takes does not hold the end */
 }
 
 /* Where the next device of the VM we boot goes. arm64: the
@@ -219,7 +220,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    dm_log_init();
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
@@ -648,6 +649,7 @@ int main(int argc, char **argv)
         return rc != 0;
     }
 
+    dm_log_wait(DM_LOG_END_MS);     /* its vCPUs run already */
     rc = vm_attach_ioreq_client(&ctx);
     if (rc != 0) {
         fprintf(stderr, "dm: vm%ld attach: %s\n", vmid, strerror(-rc));
@@ -684,7 +686,9 @@ int main(int argc, char **argv)
             pause();    /* until killed: the HSM must re-queue the request */
     }
 
+    dm_log_wait(0);
     rc = dm_run(&ctx, &st, &stop_requested, -1);
+    dm_log_wait(DM_LOG_END_MS);
     if (rc == DM_STOPPED_ELSEWHERE) {
         printf("dm: vm%ld consumer stopped elsewhere\n", vmid);
         rc = 0;

@@ -1582,13 +1582,13 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 
 # vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
-    devicemodel/core/launch.c devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
+    devicemodel/core/launch.c devicemodel/core/dm_log.c devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
     devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c
 
 # the DM's x86 loader with the hypervisor's boot builder.
 HOST_DM_X86_LOAD_SRCS := tests/host/dm_x86_load_test.c devicemodel/arch/x86/launch.c \
-    hypervisor/arch/x86/guest/x86_boot.c devicemodel/core/launch.c devicemodel/core/vmmapi.c \
+    hypervisor/arch/x86/guest/x86_boot.c devicemodel/core/launch.c devicemodel/core/dm_log.c devicemodel/core/vmmapi.c \
     devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c \
     devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/virtio_vq.c
 
@@ -3031,7 +3031,7 @@ DM_BUILD_DIR := build/dm
 DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c \
-    devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
+    devicemodel/hw/virtio_console.c devicemodel/core/launch.c devicemodel/core/dm_log.c \
     devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c devicemodel/hw/usb_pt.c \
     devicemodel/core/inout.c devicemodel/hw/virtio_rnd.c \
     devicemodel/hw/virtio_i2c.c devicemodel/hw/virtio_gpio.c \

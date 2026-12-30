@@ -60,6 +60,15 @@ struct dm_later {
 int dm_later_init(void);
 int dm_later(struct dm_later *l);
 
+/* The DM's messages, dm_log.c. dm_log_init: before the first one and any
+ * thread. dm_log_wait: how long a line may wait for its reader from now on,
+ * in ms -- for ever at first; 0 on the loop that serves a guest;
+ * DM_LOG_END_MS around it, once if in vain: a 115200 baud line takes 0.36 s
+ * to make a pipe's 4 KB room. A signal handler may call it. */
+#define DM_LOG_END_MS 1000
+void dm_log_init(void);
+void dm_log_wait(int ms);
+
 /* Read a non-blocking eventfd empty. */
 void dm_drain_event(int evfd);
 

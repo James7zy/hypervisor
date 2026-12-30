@@ -140,7 +140,7 @@ static int ep_index(int ep)
 
 static int pt_listen(void);
 static void pt_give_back(struct usb_pt *p);
-static void connect_all(int fd, const uint8_t *ifs, int nifs);
+static void connect_all(int fd, const uint8_t *ifs, int nifs, int keeper);
 static void pt_tell(int op, const struct usb_pt *p, const char *node);
 static int is_port_path(const char *s);
 static int sys_num(const char *path, long *v);
@@ -452,7 +452,7 @@ static int pt_reset(struct usb_dev *u)
                     strerror(errno));
             p->nifs = i;        /* those taken back: released, then connected */
             pt_give_back(p);
-            connect_all(p->fd, p->ifs + i, n - i);      /* released at the reset */
+            connect_all(p->fd, p->ifs + i, n - i, 0);   /* released at the reset */
             pt_lost(p);
         }
     }
@@ -515,15 +515,20 @@ static int pt_port_lent(const char *port)
  * VM driver (USBDEVFS_CONNECT). Raw ioctl, not pt_ioctl: an ENODEV now
  * must not detach from a controller that may be torn down. dprintf and
  * strerrordesc_np: the keeper, forked from a DM with threads, takes no
- * stdio or locale lock. */
-static void connect_all(int fd, const uint8_t *ifs, int nifs)
+ * stdio or locale lock; the DM's own line goes through dm_log.c, as a
+ * guest's port reset leads here. */
+static void connect_all(int fd, const uint8_t *ifs, int nifs, int keeper)
 {
     for (int i = 0; i < nifs; i++) {
         struct usbdevfs_ioctl io = { .ifno = ifs[i], .ioctl_code = USBDEVFS_CONNECT };
 
         /* 0, or 1: a driver bound; EBUSY: a sibling's driver took it */
-        if (ioctl(fd, USBDEVFS_IOCTL, &io) < 0 && errno != EBUSY)
+        if (ioctl(fd, USBDEVFS_IOCTL, &io) >= 0 || errno == EBUSY)
+            continue;
+        if (keeper)
             dprintf(2, "dm: usb-pt interface %u connect: %s\n", ifs[i], strerrordesc_np(errno));
+        else
+            fprintf(stderr, "dm: usb-pt interface %u connect: %s\n", ifs[i], strerror(errno));
     }
 }
 
@@ -590,7 +595,7 @@ static void pt_keeper(int r)
             if (claimed)
                 dprintf(2, "dm: usb-pt keeper %s interface %u: still claimed\n", k[i].node, k[i].ifs[j]);
         }
-        connect_all(fd, k[i].ifs, k[i].nifs);
+        connect_all(fd, k[i].ifs, k[i].nifs, 1);
         close(fd);
     }
     _exit(0);                   /* _exit: the DM's stdio buffers are not this process's */
@@ -675,7 +680,7 @@ static void pt_give_back(struct usb_pt *p)
         if (ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &ifno) < 0)
             fprintf(stderr, "dm: usb-pt interface %u release: %s\n", ifno, strerror(errno));
     }
-    connect_all(p->fd, p->ifs, p->nifs);
+    connect_all(p->fd, p->ifs, p->nifs, 0);
     p->released = 1;
     pt_tell(PT_DROP, p, NULL);
 }

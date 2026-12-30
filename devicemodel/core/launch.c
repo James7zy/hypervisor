@@ -321,6 +321,7 @@ static int reclaim_quiesce(struct vmctx *ctx, unsigned int ver)
     unsigned id = ctx->vmid;
     int rc, started;
 
+    dm_log_wait(DM_LOG_END_MS);         /* the VM runs already */
     /* takes over the consumer of a dead device model, or starts one if
      * none runs (a real-time VM's model never had one) */
     if ((rc = vm_attach_ioreq_client(ctx)) != 0) {
@@ -334,7 +335,9 @@ static int reclaim_quiesce(struct vmctx *ctx, unsigned int ver)
         printf("dm: vm%u pause: %s\n", id, strerror(-started));
         return started;
     }
+    dm_log_wait(0);
     rc = dm_run(ctx, &st, &stop, -1);   /* or DM_STOPPED_ELSEWHERE: stopped too */
+    dm_log_wait(DM_LOG_END_MS);
     if (rc < 0) {
         printf("dm: vm%u io_req stop: %s\n", id, strerror(-rc));
         return rc;
@@ -463,6 +466,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
             printf("dm: vm%u attach: %s\n", id, strerror(-rc));
             break;
         }
+        dm_log_wait(DM_LOG_END_MS);
         if ((rc = vm_run(ctx)) != 0) {
             printf("dm: vm%u start: %s\n", id, strerror(-rc));
             if (st != NULL) {
@@ -478,7 +482,9 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         }
         printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
                id, klen, (unsigned long long)span, rlen);
+        dm_log_wait(0);
         rc = st != NULL ? dm_run(ctx, st, stop, evfd) : dm_wait_event(stop, evfd);
+        dm_log_wait(DM_LOG_END_MS);
         if (rc == DM_STOPPED_ELSEWHERE) {
             printf("dm: vm%u consumer stopped elsewhere\n", id);
             rc = 0;
