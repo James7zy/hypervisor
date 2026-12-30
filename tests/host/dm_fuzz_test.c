@@ -1045,7 +1045,7 @@ static void init(void)
     w.ipa = devs[INPUT].ipa, w.irq = 45;
     TEST_ASSERT(virtio_input_init(NULL, &w, inp[0], "dmfuzz") == 0);
     w.ipa = devs[NET].ipa, w.irq = 46;
-    TEST_ASSERT(virtio_net_init(NULL, &w, tap[0], -1) == 0);
+    TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 2 }, &w, tap[0], -1) == 0);
     TEST_ASSERT(pl031_init(PL031_IPA) == 0);
     TEST_ASSERT(vrtc_init() == 0);
     close(disk);

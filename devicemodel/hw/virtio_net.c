@@ -360,6 +360,7 @@ int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd, 
         return -EBUSY;          /* one NIC */
     net.tap = tapfd;
     memcpy(net.config, mac, sizeof(mac));
+    net.config[5] = (uint8_t)ctx->vmid;     /* two VMs on one bridge */
     memcpy(net.config + 6, &status, sizeof(status));
     virtio_linkup(&net.base, &net_ops, NULL, ctx, net.vq);
     net.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_NET_F_MAC) |
