@@ -1158,10 +1158,18 @@ static u64 seed, steps;
  * name, and in the random rounds' threads now and then a sleep of 20 us (70
  * with the timer slack), so that the others run whole operations in the gap
  * between two locked sections. jrng 0: a thread that never sleeps. */
-static _Thread_local u32 *lock_last;
+static _Thread_local u32 *lock_last, *spi_held;
+static _Thread_local u32 *lock_set[64], lock_sets;     /* the first ones since lock_sets = 0 */
 static _Thread_local u64 jrng;
 static void (*on_any_lock)(void);         /* once, at the any_left'th lock from now */
 static u32 any_left;
+static bool is_spi_lock(const u32 *p)
+{
+    for (u32 i = 0; i < NVM * (u32)VCPUS_PER_VM; i++)
+        if (p == &vm[i / (u32)VCPUS_PER_VM].vcpu[i % (u32)VCPUS_PER_VM].arch.spi_lock.next)
+            return true;
+    return false;
+}
 void race_lock_seen(u32 *p)
 {
     const struct timespec t = { 0, 20000 };
@@ -1172,6 +1180,12 @@ void race_lock_seen(u32 *p)
         f();
     }
     lock_last = p;
+    if (lock_sets < 64U)
+        lock_set[lock_sets++] = p;
+    if (spi_held != NULL)                   /* the innermost lock: no order to keep, no self-deadlock */
+        fail("a lock taken under a vCPU's spi_lock", __LINE__);
+    if (is_spi_lock(p))
+        spi_held = p;
     if (jrng == 0ULL || delay == 0U)
         return;
     jrng ^= jrng << 13;
@@ -1462,6 +1476,8 @@ static struct spinlock *unlock_at;         /* once, after its next unlock */
 static void (*on_unlock)(void);
 void race_unlock_seen(struct spinlock *l)
 {
+    if (&l->next == spi_held)
+        spi_held = NULL;
     if (l != __atomic_load_n(&unlock_at, RLX))
         return;
     __atomic_store_n(&unlock_at, NULL, RLX);
@@ -2059,7 +2075,7 @@ static void case_clear_between_flushes(u32 id)
     setup();
     two_id = id;
     on(0);
-    if (id < 32U) {                         /* sgi_lock: vgic_sgi.c's own */
+    if (id < 32U) {                         /* whichever guards sgi_pending */
         vgic_sgi_clear_pending(v, 0U);
         lock = lock_last;
     }
@@ -3579,6 +3595,80 @@ static void case_vtimer_enable_same_pcpu(void)
     vm[0].config = &cfg[0];
 }
 
+/* lock_set: what VM m's guest on pCPU p makes the vGIC lock, nothing passed through */
+static u32 vm_locks(u32 p, u32 m)
+{
+    struct vcpu *v = on_pcpu(m, p);
+    u32 c = v->vcpu_idx;
+
+    on(p);
+    switch_in(p, v);
+    lock_sets = 0;
+    vgic_sgi_trap(1ULL << c | 5ULL << 24, true);            /* to itself: pend, flush */
+    vgic_sgi_trap(1ULL << (c ^ 1U) | 5ULL << 24, true);     /* to its sibling */
+    wr(false, sgi_frame(c, VGICR_ISPENDR0), 4, 1U << 3);
+    wr(false, sgi_frame(c, VGICR_ICPENDR0), 4, 1U << 3);
+    vgic_inject_spi(v, SPI0 + 16U * m + 2U);
+    vgic_sgi_return(v, 1U << 4);
+    vgic_block(v);
+    vgic_restore(v);
+    return lock_sets;
+}
+/* Another VM's guest cannot make this one's interrupts wait for a lock. */
+static void case_no_lock_shared_by_vms(void)
+{
+    u32 *a[64], na, nb;
+
+    setup();
+    na = vm_locks(0, 0);
+    memcpy(a, lock_set, sizeof(a));
+    nb = vm_locks(1, 1);
+    FZ(na > 8U && nb > 8U && na < 64U && nb < 64U);
+    for (u32 i = 0; i < na * nb; i++)
+        if (a[i / nb] == lock_set[i % nb]) {
+            fail("two VMs take one lock in the interrupt path", __LINE__);
+            return;
+        }
+}
+
+/* vCPU 1's flush is about to hand SGI 3 back as vCPU 0's whole ICPENDR0
+ * clears it: the clear's record is looked at under the lock, or it returns. */
+static void wipe3(void)
+{
+    on(0);
+    wr(false, sgi_frame(1, VGICR_ICPENDR0), 4, 1U << 3);
+}
+static void case_clear_before_return(void)
+{
+    setup();
+    on(1);
+    at_lock(&vm[0].vcpu[1].arch.spi_lock.next, wipe3);
+    vgic_sgi_return(&vm[0].vcpu[1], 1U << 3);
+    if (!landed())
+        fail("an SGI is handed back without its vCPU's spi_lock", __LINE__);
+    else if ((vm[0].vcpu[1].arch.sgi_pending & (1U << 3)) != 0U)
+        fail("a cleared SGI handed back by a flush", __LINE__);
+}
+
+/* SGI 3 sent after a clear and listed before that clear's kick: it stays. */
+static void flush_then_kick(void)
+{
+    on(1);
+    vgic_flush(&vm[0].vcpu[1]);
+    kick_take(1);
+    on(0);
+}
+static void case_send_after_clear(void)
+{
+    setup();
+    wipe3();
+    on_unlock = flush_then_kick;
+    __atomic_store_n(&unlock_at, &vm[0].vcpu[1].arch.spi_lock, RLX);
+    vgic_sgi_trap((3ULL << 24) | 2U, true);
+    if (!listed_on(1, 3))
+        fail(unlock_at != NULL ? "an SGI is pended without its target's spi_lock" : "SGI lost to an older clear", __LINE__);
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -3651,6 +3741,9 @@ int main(void)
         case_suspend_pending("full");
         case_suspend_pending("shared");
         case_dir_before_release_ack();
+        case_no_lock_shared_by_vms();
+        case_clear_before_return();
+        case_send_after_clear();
         (void)alarm(0);
     }
     for (u32 i = 0; i < rounds && bad == 0U; i++, seed++)
