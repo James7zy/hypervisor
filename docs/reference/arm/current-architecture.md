@@ -316,7 +316,7 @@
 >
 > 2026-12-28 订正：上一条的条件只剩 VENG1，不再看定时器。VENG1=1 就 block，叫醒它的是中断；VENG1=0 而且有人排队才 yield。所以 VENG1=1、在 WFI 前后轮询 CNTP 或内存的 guest，共用 pCPU 时会一直睡到有中断；独占时每 10 ms 的时间片中断仍让它往下走（实时 vCPU 没有时间片，除外）。Linux 的空闲 CPU 没有定时器可等时会停掉 CNTV，两个这样的 vCPU 按旧条件会一直互相 yield。只想交出 pCPU 的桩 guest 用 `svm_yield()`：关掉 CPU 接口再 WFI（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
 >
-> 2026-12-29 订正：等 CNTP 的 guest 不再一直睡。PPI 30 在本 vCPU 的 GICR 里已使能时，`vtimer_wake_arm` 取 CNTV 和 CNTP 中较早的截止时间，WFI 和 CPU_SUSPEND 都到期返回。PPI 30 仍不投递；只轮询内存的 guest 仍会睡到有中断（[arm-guest-visible-gaps](../../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。同日补：睡下之后才由兄弟 vCPU 使能 PPI 30 也会醒，那次 `ISENABLER0` 写叫醒它，再 WFI 时装上截止时间（[irq-steal](../../superpowers/specs/2026-12-29-irq-steal.md)）。
+> 2026-12-29 订正：等 CNTP 的 guest 不再一直睡。PPI 30 在本 vCPU 的 GICR 里已使能时，`vtimer_wake_arm` 取 CNTV 和 CNTP 中较早的截止时间，WFI 和 CPU_SUSPEND 都到期返回。PPI 30 仍不投递（2026-12-30 起实时 VM 除外：物理 PPI 30 叫醒它不陷入的 WFI，并投递给它，[realtime-cntp-wake](../../superpowers/specs/2026-12-30-realtime-cntp-wake.md)）；只轮询内存的 guest 仍会睡到有中断（[arm-guest-visible-gaps](../../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。同日补：睡下之后才由兄弟 vCPU 使能 PPI 30 也会醒，那次 `ISENABLER0` 写叫醒它，再 WFI 时装上截止时间（[irq-steal](../../superpowers/specs/2026-12-29-irq-steal.md)）。
 >
 > 2026-12-26 补：清 TWI 的条件从“队列空”改为 `sched_idle_may_sleep`：队列空，而且没有欠着的暂停或重启。否则空闲 guest 的 wfi 不陷入，重启写回只能每个时间片做 2 ms（[spec](../../superpowers/specs/2026-12-26-reboot-scrub-idle-neighbour.md)）。
 >
@@ -753,7 +753,8 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | 26 | EL2 定时器 CNTHP（电平） | `hv_timer_expire` 之后才降优先级并 deactivate；时间片到期则回调度循环（空闲窗口里不离开）。物理优先级 0x90（`GIC_PRIO_HYP_TIMER`），其余物理中断都是 0xA0：同级的先后由 GIC 决定，接连不断的 kick 会让时间片到不了期（2026-12-29 补，同上）。同级的设备中断另有办法，不靠优先级：见 kick 一行 |
 | 27 | 虚拟 timer PPI | 一律硬件转发（`vgic_inject_hw`），guest 的 group 1 关着时等在 LR0（2026-12-28 改，[spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)）。没有当前 vCPU（确认暂停后的 idle 窗口）：只降优先级，留作 Active，下一次 `vgic_restore` 写入新 vCPU 的状态（2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)） |
 | 25 | vGIC 维护中断（电平） | `vgic_flush` 重填或清空已结束的 LR。没有当前 vCPU，或它是 OFF / ON_PENDING：没有人再填，`ICH_HCR_EL2` 写 0，否则电平线会反复触发；下一次 `vgic_restore` 整个重写它（2026-12-28 补，同上） |
-| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里；屏蔽之后还唤醒绑定在本 pCPU 的 PMU vCPU，BLOCKED 的那个才会换入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
+| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_ppi_pend`，2026-12-30 前叫 `vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里；屏蔽之后还唤醒绑定在本 pCPU 的 PMU vCPU，BLOCKED 的那个才会换入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
+| 30 | EL1 物理定时器 CNTP（电平） | 只给实时 VM，走 PPI 23 同一条路：当前 vCPU 实时就只降优先级，列成 HW=1 LR，guest EOI 时一并 deactivate。每个 pCPU 启动时设好 Group 1 和优先级 0xA0，不使能；物理使能跟着当前实时 vCPU 的 `GICR_ISENABLER0` 走（`vgic_cntp_enable`）。没有当前 vCPU（暂停）时到来：屏蔽、保持待决，唤醒本 pCPU 上的实时 vCPU，换入时按 guest 的使能位再开（`vgic_cntp_resume`）；全新装载先清掉上一个 vCPU 留下的待决和 Active（`vgic_cntp_reset`）。其他 VM 收不到（[realtime-cntp-wake](../../superpowers/specs/2026-12-30-realtime-cntp-wake.md)） |
 | PL011 SPI | 物理 UART RX | `console_rx_drain()`，设备逻辑不在这里 |
 
 ## 5. 控制台时序

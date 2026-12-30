@@ -193,9 +193,9 @@ M1–M8 已在原型上跑过，A1 全部抓到（`host-wake.log`）；在最终
 
 ## 已知缺口
 
-1. **PPI 30 不投递**。等 CNTP 中断的 guest 永远收不到，独占时也一样；本片之后，它的 WFI 在共用 pCPU 时会在到期后不断返回，占用自己的时间片，不再一直睡着。两个 vCPU 共用 pCPU、各有一个已到期的 CNTP（未屏蔽，PPI 30 已使能）、都循环 WFI 时，会不停互换，pCPU 不再空闲；以前两个都一直睡。第三个 vCPU 仍得到自己的份额（审查，R/I，没有实测）。触发条件：第一个要用 CNTP 中断的 guest。
+1. **PPI 30 不投递**（2026-12-30 起只剩非实时 VM，见 [realtime-cntp-wake](2026-12-30-realtime-cntp-wake.md)）。等 CNTP 中断的 guest 永远收不到，独占时也一样；本片之后，它的 WFI 在共用 pCPU 时会在到期后不断返回，占用自己的时间片，不再一直睡着。两个 vCPU 共用 pCPU、各有一个已到期的 CNTP（未屏蔽，PPI 30 已使能）、都循环 WFI 时，会不停互换，pCPU 不再空闲；以前两个都一直睡。第三个 vCPU 仍得到自己的份额（审查，R/I，没有实测）。触发条件：第一个要用 CNTP 中断的 guest。
 2. （2026-12-29 已修，见 [irq-steal](2026-12-29-irq-steal.md)）vCPU 睡下**之后**，别的 vCPU 才替它使能 PPI 30：不会补装唤醒定时器，CNTP 叫不醒它，只有别的唤醒源（CNTV 截止时间、SGI、SPI、LPI）能。要修得改 `vgic_v3_mmio.c`，等 lpimodel 合入之后：`ISENABLER0` 写到第 30 位时叫醒 BLOCKED 的目标，它再 WFI 就会重新装定时器。写方已是“存、`dmb ish`、再看”；睡下的一方也要在发布 BLOCKED 之后、读 `isenabler0` 之前加全屏障，否则两边可能互相看不到（R）。`vtimer.c` 里有 `ponytail:` 注释。触发条件：第一个这样做的 guest；GICR 一般由本 vCPU 自己写。
-3. 独占且没有时间片的实时 vCPU，WFI 在硬件上睡，物理 PPI 30 没使能，CNTP 叫不醒它。
+3. （2026-12-30 已修，见 [realtime-cntp-wake](2026-12-30-realtime-cntp-wake.md)：PPI 30 投递给实时 VM）独占且没有时间片的实时 vCPU，WFI 在硬件上睡，物理 PPI 30 没使能，CNTP 叫不醒它。
 4. 只轮询内存、没有任何唤醒事件的 WFI 仍可能一直睡：架构允许。
 5. FEAT_IDST，见第 2 节。
 6. 不链接的上下文断点没有端到端测试；RK3588 上的上下文断点也没有。

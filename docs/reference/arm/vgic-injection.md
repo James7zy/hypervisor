@@ -161,6 +161,15 @@ PPI 27：`timer_ppi_pend` 只在列入 LR0 时清；已屏蔽的分支重新置�
 PPI 23：没有当前 PMU vCPU 时，关掉物理 PPI 之后重新置 pending，由这个 vCPU 的 resume 打开；fresh load 清掉（`vgic_pmu_reset`）。
 两处物理 PPI 都关着，不会风暴。
 
+2026-12-30 补（[realtime-cntp-wake](../../superpowers/specs/2026-12-30-realtime-cntp-wake.md)）：实时 VM 的 PPI 30（CNTP）走 PPI 23 同一条路，差别只在物理使能。PPI 23 换入后一直开着；PPI 30 跟着 guest 的
+`GICR_ISENABLER0`，否则“禁用期间到期、又被关掉”的定时器事后还会送达。读 guest 的使能位和写物理使能在同一段 `vgic_lock` 里，
+写 `ISENABLER0` / `ICENABLER0` 的一方、全新装载和换入都这样做，所以兄弟 vCPU 的写不会被较早读到的值盖掉。
+直通 PPI 等在 `spi_pend[0]`，不在 `sgi_pending`：让它变得可送达的写（`ISENABLER0`、`IGROUPR0`）两处都要看，否则物理 PPI 一直 Active，再也不响。
+
+代价：PPI 27 直接写 LR0，PPI 30 要走一整次 `vgic_flush`。RK3588 上 CNTP 的唤醒中位比 CNTV 多：A76 0.6–0.9 µs；A55 三次为 1750、2042、2042 ns，
+**没有达到“≤ 2 µs”的门限**（缺口 G6，提速另开一片）。另外三个缺口：PPI 30 关着时到期的 CNTP 在 `GICR_ISPENDR0` 里读 0（G7）；
+等待中的 PPI 30 被关掉后，CPU_SUSPEND 立即返回（G8）；已列进 list register 的，写 `ICENABLER0` 之后仍会送到一次（G9）。
+
 ## 4. SPI：锁、发布与跨核通知
 
 物理 PL011 由 EL2 独占。`console_rx_drain()` 排物理 FIFO，并按 shell / 焦点 VM

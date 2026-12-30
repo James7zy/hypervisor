@@ -143,7 +143,7 @@ flowchart TB
     （2026-12-13 已由 [PPI 27 屏蔽按 vCPU](../superpowers/specs/2026-12-13-arm-vtimer-mask-per-vcpu.md) 补上：
     一个 guest 关掉接口再让 timer 到期，就能让同 pCPU 的别的 VM 永远收不到 timer 中断）
   - ~~EL1 物理定时器 `CNTP_*` 未保存~~（2026-12-01 已由 [CNTP 隔离](../superpowers/specs/2026-12-01-hv040-cntp-isolation-design.md) 补上），且 `CNTHCTL.EL1PCEN=1` 放行 guest 直接访问。触发 = 首个使用
-    CNTP 的 guest（Linux 用 CNTV）。
+    CNTP 的 guest（Linux 用 CNTV）。2026-12-30 补：触发条件满足了一半，实时 VM 已能收到 CNTP 的 PPI 30（[realtime-cntp-wake](../superpowers/specs/2026-12-30-realtime-cntp-wake.md)）；其他 VM 仍收不到。
   - ~~RK3588 A76/A55 推测性 AT 勘误（1165522/1530923）：切换路径未做勘误要求的序列。触发 =
     RK3588 bring-up。~~ 2026-12-25 补：已关。本板 A76 是 r4p0，不受 1165522 影响；A55 r2p0 受 1530923 影响。切换顺序
     （VTTBR 先写并 isb、EL1 次之、最后刷入 VMID）已经让窗口里留下的错项都带入 VMID 并被清掉，只剩每个 pCPU 第一次 load 时

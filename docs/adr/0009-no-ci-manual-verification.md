@@ -86,6 +86,8 @@
 > **2026-12-29（x86）:** `make test-x86` 的 SVM 和 VMX 各多一个场景 `kick`：VM0 的 vCPU 不停地向换下的兄弟发 INIT，共用 pCPU 的 VM1 不受打扰的时间要有对照段（同样的 INIT 发给已停下的 vCPU）的 60% 以上。一般 5 s 跑完，超时 25 s。第一组好就通过，两组坏才失败；都忙就以“environment”失败，不算通过。`wx` 场景加中断窗口自检。`make host-test` 加入 `x86_vintr_test`（INIT、SIPI 对目标 pCPU 的所有交错，至多 4 次切换），改动 `startup_ipi`、`x86_init_take` 或 `x86_exit_hlt` 时先跑它。`make test` 的清单不变（[spec](../superpowers/specs/2026-12-29-x86-kick-window.md)）。
 >
 > **2026-12-29（四续）:** `test-qemu-kick` 再加一段：VM1 的 vCPU 睡着、没有定时器，只等一个直通 SPI，同一 pCPU 上的 vCPU 被兄弟的 SGI 不停打断；最坏等待超过 100 ms 且收到的个数不到安静时的一半，这一组才算坏。第一组好就通过，两组坏才失败；都忙就以“environment”失败。多约 4 s，超时 19 s；场景数不变。`lifecycle_model_test` 的 kick 有了 Active 状态，多 6 个定向用例；默认种子由 1–32 改为 1–28，运行仍在 2 s 以内。模型不再区分 EL2 定时器的优先级，由 `gic_v3_test` 守。改动 `irq_handler.c` 的 kick 分支或 `el2_irq_handler` 时先跑这两个和本场景（[spec](../superpowers/specs/2026-12-29-kick-priority.md)）。
+>
+> **2026-12-30:** `test-qemu-pmu` 的 VM1（实时）再查 EL1 物理定时器：CNTV 作对照，PPI 30 禁用时必须继续睡，使能后结束 WFI，由兄弟 vCPU 使能，EOI 时仍到期则再来一次。对照同样迟到时以“environment”失败，不算通过。场景数不变。`lifecycle_model_test` 加入 PPI 30，多 21 个定向用例（一个是 PPI 23 的），运行仍在 2 s 以内；`gic_v3_test` 查启动时的分组、优先级和未使能。改动 `vgic_cntp_*`、`vgic_ppi_*` 或 `irq_handler.c` 的 PPI 分支时先跑它们（[spec](../superpowers/specs/2026-12-30-realtime-cntp-wake.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
