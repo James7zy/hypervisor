@@ -123,8 +123,8 @@ static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
 static struct spinlock pt_lock = SPINLOCK_INIT;
 
 /* work deferred past the VM's vgic_lock — a kick or an injection must
- * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
- * mmio_lock ABBA). */
+ * never run while it is held (spinlock.h rule; and a flush takes
+ * spi_lock, which is taken under vgic_lock here). */
 struct vgic_post {
     struct vm   *m;
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */

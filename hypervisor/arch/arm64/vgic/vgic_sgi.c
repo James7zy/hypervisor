@@ -14,8 +14,9 @@
  *      bitmap, injects each pending vINTID into its own LR, and deactivates
  *      the kick.
  *
- * The bitmap is the only cross-core-written state, so all access is under a
- * single SGI spinlock.
+ * The bitmap is the only cross-core-written state. Every write is under the
+ * target vCPU's own spi_lock, which its flush takes: another VM's SGIs never
+ * make it wait.
  */
 #include <types.h>
 #include <board.h>
@@ -29,9 +30,6 @@
 #include <vgic.h>
 #include <gic_v3.h>
 #include "vgic_sgi.h"
-
-/* Guards every vcpu->arch.sgi_pending (cross-core RMW). */
-static struct spinlock sgi_lock = SPINLOCK_INIT;
 
 /* ICC_SGI1R_EL1 fields (Arm IHI0069). For our flat 2-vCPU topology the target
  * is the affinity-0 list (TargetList bitmap) at Aff1=Aff2=Aff3=0. */
@@ -87,10 +85,10 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
             continue;
 
         vgic_lr_clr_withdraw(t, 0U, 1U << vintid);   /* before the pend, as an SPI's */
-        spin_lock(&sgi_lock);
+        spin_lock(&t->arch.spi_lock);
         __atomic_store_n(&t->arch.sgi_pending, t->arch.sgi_pending | 1U << vintid,
                          __ATOMIC_RELAXED);
-        spin_unlock(&sgi_lock);
+        spin_unlock(&t->arch.spi_lock);
 
         if (t == sender) {
             vgic_flush(t);         /* self-IPI: no kick needed */
@@ -103,31 +101,31 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
 
 u32 vgic_sgi_take(struct vcpu *v, u32 enabled)
 {
-    spin_lock(&sgi_lock);
+    spin_lock(&v->arch.spi_lock);
     u32 pend = v->arch.sgi_pending & enabled;
     __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending & ~pend, __ATOMIC_RELAXED);
-    spin_unlock(&sgi_lock);
+    spin_unlock(&v->arch.spi_lock);
     return pend;
 }
 
 void vgic_sgi_putback(struct vcpu *v, u32 bits)
 {
-    spin_lock(&sgi_lock);
+    spin_lock(&v->arch.spi_lock);
     __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending | bits, __ATOMIC_RELAXED);
-    spin_unlock(&sgi_lock);
+    spin_unlock(&v->arch.spi_lock);
 }
 
 void vgic_sgi_return(struct vcpu *v, u32 bits)
 {
-    spin_lock(&sgi_lock);
+    spin_lock(&v->arch.spi_lock);
     bits &= ~vgic_lr_clr_asked(v, 0U, bits);
     __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending | bits, __ATOMIC_RELAXED);
-    spin_unlock(&sgi_lock);
+    spin_unlock(&v->arch.spi_lock);
 }
 
 void vgic_sgi_clear_pending(struct vcpu *v, u32 mask)
 {
-    spin_lock(&sgi_lock);
+    spin_lock(&v->arch.spi_lock);
     __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending & ~mask, __ATOMIC_RELAXED);
-    spin_unlock(&sgi_lock);
+    spin_unlock(&v->arch.spi_lock);
 }

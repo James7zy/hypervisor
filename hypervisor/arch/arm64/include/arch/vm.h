@@ -176,7 +176,7 @@ struct vcpu_arch {
     u64 ich_vmcr_el2;        /* vcpu offset 0x128 */
     u64 ich_lr[4];           /* vcpu offset 0x130 (LR0..LR3, 0x130..0x14F) */
     /* Fields below are NOT read by the exception-entry asm — append only. */
-    /* Guards spi_pend below; never reset at runtime. */
+    /* Guards spi_pend and sgi_pending below; never reset at runtime. */
     struct spinlock spi_lock;
     /* Per-vCPU virtual-timer shadow (M11 B2, D4; appended tail — keeps the
      * generic struct vcpu tail's pinned offsets stable). CNTVOFF: per-vCPU
@@ -218,7 +218,7 @@ struct vcpu_arch {
     /* Pending virtual SGIs (INTID 0..15 -> bits) and PPIs pended by hand
      * through GICR_ISPENDR0 (16..31), per TARGET vCPU (M11 C T2; was per
      * pCPU, wrong once a pCPU hosts several vCPUs). Written
-     * cross-core under vgic_sgi.c's sgi_lock; flushed into LR1..LR3 by the
+     * cross-core under spi_lock; flushed into LR1..LR3 by the
      * pCPU whose cur_vcpu this is (vgic_flush). */
     u32 sgi_pending;
     /* Guest FP/SIMD context (M11 C T3, ADR-0020 eager): saved at put AND

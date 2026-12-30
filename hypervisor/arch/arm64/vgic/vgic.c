@@ -72,7 +72,7 @@ void vgic_init(struct vcpu *vcpu)
      * vCPU was OFF waits for it, as at a GIC for a PE powered down. A new
      * guest's start clears them (vcpu_arch_destroy, vgic_vm_reset). */
     /* Fresh context: SGIs sent to the dead one are dropped, under
-     * sgi_lock: a sender's read-modify-write cannot bring one back. One
+     * spi_lock: a sender's read-modify-write cannot bring one back. One
      * sent from here on is the new context's, as to a PE powering on. */
     vgic_sgi_clear_pending(vcpu, ~0U);
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
@@ -168,8 +168,8 @@ bool vgic_has_pending(struct vcpu *vcpu)
 
 /* ADR-0033: fill LR1..LR3 from this vCPU's pending SGIs, SPIs and
  * LPIs: the best VGIC_FLUSH_WANT by priority, ties lowest INTID first (the
- * GIC's own tie-break). Each source is taken out of its set under its own lock and the
- * unplaced remainder put back -- sgi_lock and spi_lock never nest, and a
+ * GIC's own tie-break). Each source is taken out of its set in a spi_lock section of
+ * its own and the unplaced remainder put back in another -- never one in the other, and a
  * bit set by a publisher in between simply stays pending for the next flush.
  * Only this pCPU writes its live LRs, so placement itself needs no lock.
  * Never does MMIO; safe in the maintenance and kick handlers.
