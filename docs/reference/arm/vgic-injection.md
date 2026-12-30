@@ -167,7 +167,7 @@ PPI 23：没有当前 PMU vCPU 时，关掉物理 PPI 之后重新置 pending，
 直通 PPI 等在 `spi_pend[0]`，不在 `sgi_pending`：让它变得可送达的写（`ISENABLER0`、`IGROUPR0`）两处都要看，否则物理 PPI 一直 Active，再也不响。
 
 代价：PPI 27 直接写 LR0，PPI 30 要走一整次 `vgic_flush`。RK3588 上 CNTP 的唤醒中位比 CNTV 多：A76 0.6–0.9 µs；A55 三次为 1750、2042、2042 ns，
-**没有达到“≤ 2 µs”的门限**（缺口 G6，提速另开一片）。另外三个缺口：PPI 30 关着时到期的 CNTP 在 `GICR_ISPENDR0` 里读 0（G7）；
+**没有达到“≤ 2 µs”的门限**（缺口 G6；提速见 [vgic-flush-enable-mask](../../superpowers/specs/2026-12-30-vgic-flush-enable-mask.md)，不改判这一条）。另外三个缺口：PPI 30 关着时到期的 CNTP 在 `GICR_ISPENDR0` 里读 0（G7）；
 等待中的 PPI 30 被关掉后，CPU_SUSPEND 立即返回（G8）；已列进 list register 的，写 `ICENABLER0` 之后仍会送到一次（G9）。
 
 ## 4. SPI：锁、发布与跨核通知
@@ -194,7 +194,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 
 - **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `vgic_kick` 的 `dmb ish`（2026-12-29 前是 `vgic_spi_notify` 的 `dsb ish`）与 `vgic_block` 开头的全屏障配对。
 - **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
-- **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。2026-12-28 补：LPI 也撤回（`spi_enabled` 对 LPI 读配置缓存）。INV / INVALL 之后让每个 vCPU flush，所以刚关掉的 LPI 回到待决集合（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F4）。Pending+Active 的副本不撤回。DISCARD、CLEAR 在每个 vCPU 的 `lpi_drop` 里置位，之后离开 LR 的副本丢掉，不回集合；再次列入时清位（同一 spec F6）。
+- **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。2026-12-28 补：LPI 也撤回（`spi_enabled` 对 LPI 读配置缓存）。INV / INVALL 之后让每个 vCPU flush，所以刚关掉的 LPI 回到待决集合（[lpi-passthrough-model](../../superpowers/specs/2026-12-28-lpi-passthrough-model.md) F4）。Pending+Active 的副本不撤回。DISCARD、CLEAR 在每个 vCPU 的 `lpi_drop` 里置位，之后离开 LR 的副本丢掉，不回集合；再次列入时清位（同一 spec F6）。 2026-12-30 补：SGI 和 PPI 的使能由 `vgicv3_priv_enabled` 一次算成 32 位掩码（`GICD_CTLR` 的组使能有一个开着，再取 `isenabler0 & igroupr0`，每个字只读一遍），代替逐个问 32 次。掩码也在这个屏障之后读，不能与撤回循环的那次读合并（[vgic-flush-enable-mask](../../superpowers/specs/2026-12-30-vgic-flush-enable-mask.md) 3.2）。
 - **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒（2026-12-29 补：使能 PPI 30 例外，CNTP 的截止时间在睡下时才装）。2026-12-28 补：不必唤醒，是因为 WFI 和 CPU_SUSPEND 在写下 BLOCKED 之后重查待决集合，有未使能的待决中断就不睡；这次重查不能去掉（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
   同日补（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）：重查是 `vgic_must_wake`，也看手工置位的 PPI 27。它未使能或 Active 时不算，否则 vCPU 会和邻居来回让；所以使能 PPI 27 是上面“不必唤醒”的例外，写 ISENABLER0 的一方要唤醒。没有当前 vCPU 时的 PMU 溢出，由 PPI 23 的处理函数唤醒绑定在本 pCPU 的 PMU vCPU。
 - **kick**：发送前 `dsb ishst`；接收方读 IAR 后 `dsb sy; isb`，因为一次应答可能合并了后到的 kick。

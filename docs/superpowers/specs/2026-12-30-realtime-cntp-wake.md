@@ -269,7 +269,7 @@ GREEN 还要补跑一个：启动时不设 Group 1。host 看不到，应由 Q1 
 - G3 PPI 30 使能但留在 Group 0：到期一次后停在待决集合，物理 PPI 保持 Active，那之前的 WFI 不会被它唤醒（R）。改成 Group 1 时送到一次。原文写“改成 Group 1 才送到”，对当时的代码是错的：`IGROUPR0` 的写只看 `sgi_pending`，这个中断会一直停在那里，定时器再也不响（评审发现，H）。已在本片修好，它也看 `spi_pend[0]`；PPI 23 有同样的洞，一起修好。
 - G4 PMU 的限制同样适用：在待决集合里等的 PPI 30 不被 `ICPENDR0` 清掉；交给物理 PPI 的手工 pend 读不到。
 - G5 `CNTPS`、EL2 虚拟定时器不涉及。
-- **G6 A55 上 CNTP 比 CNTV 多出的中位没有达到 2 µs 门限**（第 6.1 节）。下一片：`vgic_flush` 里 32 次 `spi_enabled` 换成一次 `isenabler0 & igroupr0`，并保留 `GICD_CTLR` 组使能为 0 时全部算关的判断。估计 A55 省不到 0.9 µs（I）。门限在那一片开工前定，用周期量，base 与 final 同一次上电；所有 VM 的 flush 都要回归。
+- **G6 A55 上 CNTP 比 CNTV 多出的中位没有达到 2 µs 门限**（第 6.1 节）。下一片：`vgic_flush` 里 32 次 `spi_enabled` 换成一次 `isenabler0 & igroupr0`，并保留 `GICD_CTLR` 组使能为 0 时全部算关的判断。估计 A55 省不到 0.9 µs（I）。门限在那一片开工前定，用周期量，base 与 final 同一次上电；所有 VM 的 flush 都要回归。 2026-12-30 补：已做，见 [vgic-flush-enable-mask](2026-12-30-vgic-flush-enable-mask.md)。**后来在另一个版本（`44379912`）上的测量**，一次上电：按本片的量法（`CNTPCT`，精度约 ±292 ns），A55 上 CNTP 的中位比 CNTV 晚 1167 ns，低于 2 µs；同一次上电里本片的代码仍是 2042 ns。按周期从 EL2 开始算，差 1211 周期，约 0.94 µs。这说明缺口已由那一片补上；第 6.1 节对本片“没有达到”的判定不变。
 - G7 PPI 30 关着时到期的 CNTP，`GICR_ISPENDR0` 第 30 位读 0；真 GIC 上电平还在，应读 1（RED 发现，R）。轮询 `CNTP_CTL_EL0.ISTATUS` 不受影响。
 - G8 PPI 30 已在待决集合里等、随后被 guest 关掉：`vgic_spi_any` 不看使能位，所以 CPU_SUSPEND 立即返回，只有重新使能并送出才结束（RED 发现，R）。关掉定时器不行，写 `ICPENDR0` 也不行（G4）。所以永久关掉 PPI 30、又用 CPU_SUSPEND 空闲的 guest 会在自己的 pCPU 上一直空转；不会丢唤醒，也不影响别的 VM。
 - G9 已列进 list register 的 PPI 30，guest 写 `ICENABLER0` 之后仍会送到一次（RED 发现，R）。
