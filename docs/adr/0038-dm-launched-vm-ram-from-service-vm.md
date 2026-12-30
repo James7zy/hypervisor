@@ -163,3 +163,10 @@ arm64 的中介层也只把 RAM 窗口内的 IPA 交给 OP-TEE。EBUSY 本是已
 > **2026-12-26 补：** 客户端判定改为 `vm_tee_client`，板级配置的静态客户端也受这条规则保护；原来只看 `vm_config.tee`，Service VM 能收回静态客户端登记给 OP-TEE 的页（[spec](../superpowers/specs/2026-12-26-optee-med-fuzz.md)）。
 
 > **2026-12-28 补：** 规则 4 再加一条：目标持有能 DMA 的直通设备时，碰到 RAM 窗口、没有 W 的 MAP 和 PROTECT 回 EBUSY；造过这种只读页的 VM 分配设备也回 EBUSY，直到销毁。域是读写的，设备会写只读页（[ADR-0043](0043-arch-iommu-dma-isolation.md) 文末，[spec](../superpowers/specs/2026-12-28-dma-permissions.md)）。
+
+> **2026-12-30 修订（规则 2、7）：第二个由 DM 拉起的 VM。**
+> - arm64 的 Linux profile 有 4 个槽位（`CONFIG_NR_VMS=4`）。槽位 3 是 post-launched，VMID 4，其余与槽位 2 相同，默认 pCPU 也同为 {2,3}，按时间片共享。x86 仍是 3 个槽位。
+> - **上限是 2 个由 DM 拉起的 VM**，编译期决定。第三个要先裁定运行期配置（公开 ABI）；调度队列也已用满 16 项。
+> - **pCPU 先占者得**（所有架构）：由 DM 拉起的 VM 从 `VM_SET_AFFINITY` 或 `VM_START` 成功起占有它的 pCPU，跨过复位，直到销毁。只创建的 VM 不挡别人。实时 VM 占有的 pCPU，后来的 VM 在 `SET_AFFINITY` 或 `START` 得到 EBUSY。返回码和 ABI 版本不变。
+> - **RAM**：Service VM 默认只留 64 个 2 MB 大页，够一个 VM。第二个退回 4 KB 页，最多 32768 次映射，每次一轮广播 TLBI。要避免，先把 `nr_hugepages` 设为 128。对实时 VM 的影响见 [spec](../superpowers/specs/2026-12-30-second-dm-vm.md) 第 3.4 节。
+> - **表池**（smmu profile，两个 VM 都用零散 4 KB 页的估算）：Stage-2 约 146 页，共 192；SMMU 约 154 页，共 160，且不得大于 `CONFIG_PGTABLE_POOL_PAGES`（编译期断言）。

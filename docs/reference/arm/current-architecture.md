@@ -1,10 +1,15 @@
 # 当前架构 / Current Architecture（ARM64）
 
 > **本文是当前实现的入口。** 描述已经落地并在 QEMU `virt` 上验证过的东西：Service VM（VM0）、静态 Linux VM1、
-> 由用户态 DM 拉起的 VM2，每个 VM 两个 vCPU，带时间片的调度器，EL2 拥有物理控制台和调试 shell；以及 arch 边界
+> 由用户态 DM 拉起的 VM2 和 VM3，每个 VM 两个 vCPU，带时间片的调度器，EL2 拥有物理控制台和调试 shell；以及 arch 边界
 > 重构（ADR-0015）之后的模块划分。x86 的对应内容见 [x86 架构](../x86/architecture-x86.md)。
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
+>
+> **第二个由 DM 拉起的 VM（2026-12-30）**：Linux profile 有 4 个槽位。VM3（槽位 3，VMID 4）与 VM2 只差 VMID，默认亲和也是 {2,3}，按时间片共享；
+> 每个 VM 一个 `hyper-dm` 进程，virtio-net 的 MAC 末字节是 vmid。由 DM 拉起的 VM 从 `SET_AFFINITY` 或 `START` 成功起占有它的 pCPU（`vm_lifecycle.c`：在
+> `affinity_lock` 内检查并记下取得占有的创建号 `pcpus_held`；下一次创建换号，旧占有自动作废），跨过复位，到销毁为止；只创建的 VM 不挡别人。SMMU 池 160 页，编译期断言它不大于 Stage-2 池的 192。
+> 见 [ADR-0038](../../adr/0038-dm-launched-vm-ram-from-service-vm.md) 文末与 [spec](../../superpowers/specs/2026-12-30-second-dm-vm.md)。
 >
 > **交换芯片后直通修订（HV-064，2026-12-10）**：`pci_pt_upstream_ok` 改为逐级往上走，路径上只能是正在转发的 PCIe 端口：
 > 设备挂在 Root Port（总线 0）或下行端口下，下行端口挂在上行端口下。`pci_pdev.root_port` 改为 `port`（Device/Port Type）。
@@ -59,7 +64,7 @@
 > **直通 DMA 与 INTx 修订（2026-12-05）**：DM 拉起的 VM 的 PCI 功能可以 DMA 了。`iommu_assign` 对 post-launched VM 在 attach 前
 > 按 Stage-2（`vm_arch_gpa2hpa`）把 RAM 窗口里已有的页逐段映射进 SMMU 域；`hypercall.c` 在 `HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、
 > 返回前调 `iommu_vm_map` / `iommu_vm_unmap` 跟进（新钩子 `iommu_arch_unmap`，SMMU 改表后 `CMD_TLBI_S12_VMALL`）；跟不上时 VM 的设备
-> 全部被挡住并打一行日志。`linux_smmu` 的两个表池改为 CPU 192 / SMMU 80 页（VM2 128 MB 的 4 KB 页），镜像仍在 2 MB 内。DM 对
+> 全部被挡住并打一行日志。`linux_smmu` 的两个表池改为 CPU 192 / SMMU 80 页（VM2 128 MB 的 4 KB 页；2026-12-30 起 160 页），镜像仍在 2 MB 内。DM 对
 > `--pt BDF` 在 assign 之后用 `SET_PTDEV_INTR` 绑 INTA（`guest_pt_intx`：QEMU virt 的 swizzle，host INTID = guest INTID，
 > `BOARD_PCIE_INTX_SPI`），实时 VM2 的 `pcie` 节点因此也有 `interrupt-map`（仍无 `msi-map`）。见
 > [DMA 与 INTx spec](../../superpowers/specs/2026-12-05-hv037c-pt-dma-intx-design.md)。
@@ -337,7 +342,7 @@
 > **DM-002/ARM 修订（2026-12-02）**：DM 在运行期创建 VM2 并启动 Linux 到 shell（`hyper-dm --kernel`）：RAM、设备树
 > （ADR-0039）、Image 与 initrd 都由 DM 给出，入口是 RAM 起点 `0x4000_0000`。
 >
-> **DM-004/通用 片 A 修订（2026-12-02，ADR-0038）**：Linux profile 有三个 VM 槽位。VM0（Service VM）768 MB、
+> **DM-004/通用 片 A 修订（2026-12-02，ADR-0038）**：Linux profile 有三个 VM 槽位（2026-12-30 起四个）。VM0（Service VM）768 MB、
 > VM1 静态 256 MB，二者照旧共享 pCPU0/1；VM2 是 **post-launched**（`vm_config.load_order`）：启动时 EMPTY、
 > 没有 RAM 分区（Stage-2 不映射 RAM），vCPU 亲和 pCPU2/3，由 DM 经 HSM 创建并提供 RAM（窗口 `0x4000_0000` + 128 MB）。
 > `HC_VM_MEM_REGION` 的目标：CREATED（从未运行）可以直接改；STARTED 须已暂停且静默；EMPTY 返回 EINVAL；
@@ -624,7 +629,8 @@ classDiagram
   [spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)）。NULL 只在 EL2 的循环和 idle 窗口里出现；guest 退出的路径上总是非 NULL。
 - **亲和与调度**：每个 vCPU 的 pCPU 由 `vm_config.vcpu_pcpu` 给出，多个 vCPU 可以共用一个 pCPU；
   每个 pCPU 一条运行队列，`sched_loop` 选下一个 vCPU（`common/sched/sched.c`，ADR-0018/0021）。
-  post-launched VM 的 `m->config` 是 create 时拷出的副本，DM 在 start 之前可以改其中的亲和与 `rt`（HSM-003）；
+  post-launched VM 的 `m->config` 是 create 时拷出的副本，DM 在 start 之前可以改其中的亲和与 `rt`（HSM-003），
+  改成或启动成功后就占有这些 pCPU，直到销毁；
   `rt` 的 vCPU 独占 pCPU，不设量子。
   只有“pCPU0 承载 VM0 的 vCPU0”仍是启动约定，`vm_run` 会检查。
 - **板级数据**：pCPU 数量只有一个来源，`board.mk` 里的 `board-nr-cpus`，同时提供给编译
@@ -693,7 +699,7 @@ pCPU0 关着中断停几秒（TCG 上重写内核代码页尤其慢），和它�
 
 pCPU0 是唯一的启动核。`vm_run` 用物理 PSCI `CPU_ON` 拉起**全部**其它 pCPU，它们落在
 `secondary_entry`，初始化本核后进入各自的 `sched_loop`。启动时 RUNNABLE 的只有各 VM 的 vCPU0
-（post-launched 的 VM2 一个都没有，由 DM 运行期启动）；guest 的 `CPU_ON` 只是把目标 vCPU 置为
+（post-launched 的 VM2、VM3 一个都没有，由 DM 运行期启动）；guest 的 `CPU_ON` 只是把目标 vCPU 置为
 RUNNABLE 并踢它亲和的 pCPU，不再有物理上电。
 
 ```mermaid
