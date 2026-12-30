@@ -84,6 +84,9 @@ void vgic_vm_init(struct vm *m);
  * of the shadow enable/group bits: advisory (a stale read costs at most one
  * extra delivery; pending state is kept, so nothing is lost). */
 bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
+/* the same for all SGIs and PPIs of vCPU `vcpu` of `m` at once (bit n =
+ * INTID n), each register read once. */
+u32 vgicv3_priv_enabled(const struct vm *m, u32 vcpu);
 /* Get every vCPU of `m` holding a pending SPI or LPI to place it (after
  * an enable). No lock held. */
 void vgic_vm_refill(struct vm *m);

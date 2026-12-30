@@ -435,11 +435,8 @@ void vgic_flush(struct vcpu *v)
 
     /* SGIs and hand-pended PPIs: only guest-enabled ones are taken and
      * presented. */
-    u32 en = 0, sgi_keep = 0;
-    for (u32 i = 0; i < 32U; i++)
-        if (spi_enabled(v, i))
-            en |= 1U << i;
-    u32 sgi = vgic_sgi_take(v, en);
+    u32 sgi_keep = 0;
+    u32 sgi = vgic_sgi_take(v, vgicv3_priv_enabled(v->owner, v->vcpu_idx));
     for (u32 i = 0; i < 32U; i++) {
         if ((sgi & (1U << i)) == 0U)
             continue;

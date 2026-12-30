@@ -973,6 +973,16 @@ void vgicv3_mmio_init(void)
                (unsigned long)BOARD_GIC_RDIST_BASE, (unsigned long)VGICR_SIZE);
 }
 
+u32 vgicv3_priv_enabled(const struct vm *m, u32 vcpu)
+{
+    const struct vgicv3_redist *r = &m->arch.vgicr[vcpu];
+
+    if ((__atomic_load_n(&m->arch.vgicd.ctlr, __ATOMIC_RELAXED) & 0x3U) == 0U)
+        return 0U;
+    return __atomic_load_n(&r->isenabler0, __ATOMIC_RELAXED) &
+           __atomic_load_n(&r->igroupr0, __ATOMIC_RELAXED);
+}
+
 /* can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
  * the shadow words are written under the VM's vgic_lock but an aligned u32 load
  * cannot tear, and a stale answer costs at most one extra delivery (pending
@@ -987,18 +997,13 @@ bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid)
 
     if (vmid >= (u32)NR_VMS || vcpu >= (u32)VCPUS_PER_VM || intid >= 1024U)
         return false;
+    word = intid / 32U;
+    bit = 1U << (intid % 32U);
+    if (intid < 32U)
+        return (vgicv3_priv_enabled(&vm[vmid], vcpu) & bit) != 0U;
     d = &vm[vmid].arch.vgicd;
     if ((__atomic_load_n(&d->ctlr, __ATOMIC_RELAXED) & 0x3U) == 0U)
         return false;
-
-    word = intid / 32U;
-    bit = 1U << (intid % 32U);
-    if (intid < 32U) {
-        const struct vgicv3_redist *r = &vm[vmid].arch.vgicr[vcpu];
-
-        return (__atomic_load_n(&r->isenabler0, __ATOMIC_RELAXED) & bit) != 0U &&
-               (__atomic_load_n(&r->igroupr0, __ATOMIC_RELAXED) & bit) != 0U;
-    }
     return (__atomic_load_n(&d->enabled[word], __ATOMIC_RELAXED) & bit) != 0U &&
            (__atomic_load_n(&d->igroupr[word], __ATOMIC_RELAXED) & bit) != 0U;
 }

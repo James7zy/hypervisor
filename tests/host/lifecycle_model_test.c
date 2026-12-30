@@ -2913,7 +2913,9 @@ static void case_wfi_race(void)
         until = never;
         for (until_step = steps + n; n != 0U && steps < until_step;)
             to(2);
+        crossing = true;                    /* it may hold a lock */
         pulse(&vm[2], SPI(&vm[2]));
+        crossing = false;
         run(2, v2_got0_or_v3);
         now += R(2, CNTFRQ) / 50U;          /* VM3's quantum, not VM2's timer */
         run(2, v2_got0);
@@ -3096,7 +3098,9 @@ static void case_wfi_race_disabled(void)
             to(2);
         early += V2->state == VCPU_RUNNING;
         late += V2->state == VCPU_BLOCKED;
+        crossing = true;                    /* it may hold a lock */
         pulse(&vm[2], SPI(&vm[2]));
+        crossing = false;
         run(2, v3_in_guest);
         quanta(10, v3_in_guest);
         PRE(v3_in_guest() && !v2_got0());
@@ -4927,6 +4931,7 @@ static void vm3_both(void)
 static void case_msi_stale(void)
 {
     vm3_both();
+    crossing = true;                        /* a pCPU left midway may hold a lock */
     for (u32 n = 0; n < 2U; n++) {          /* enabled at both, vCPU 2.0 and 2.1 current */
         quanta(10, v2_in_guest);
         fn_msi();
