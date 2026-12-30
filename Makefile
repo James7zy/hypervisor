@@ -3206,6 +3206,8 @@ test-linux: linux-gate-images
 	    python3 tests/integration/run_linux_xvm_test.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/integration/run_linux_xvm_test.py
+	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
+	    python3 -B tests/integration/run_linux_two_dm_test.py
 
 # HSM ioctl fuzz (tests/guest/hsm_fuzz) in the Service VM, fixed seed, then
 # leak / unload / VM2-launch checks; longer than test-linux's short round

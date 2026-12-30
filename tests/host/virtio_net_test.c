@@ -205,8 +205,8 @@ int main(void)
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0);
     TEST_ASSERT(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0);
     sv1 = sv[1];
-    TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 2 }, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 }, sv[0], -1) == 0);
-    TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 2 }, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0], -1) == -EBUSY);   /* one NIC */
+    TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 3 }, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 }, sv[0], -1) == 0);
+    TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 3 }, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0], -1) == -EBUSY);   /* one NIC */
     TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
 
     /* Identity, features (the offloads both ways, indirect descriptors
@@ -218,7 +218,7 @@ int main(void)
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
     wr(VIRTIO_MMIO_QUEUE_SEL, 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_QUEUE_NUM_MAX) == 256);    /* room for big-packets chains */
-    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 0x12005452U && rd(VIRTIO_MMIO_CONFIG + 4) == 0x00010234U);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 0x12005452U && rd(VIRTIO_MMIO_CONFIG + 4) == 0x00010334U);
 
     memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, 0);

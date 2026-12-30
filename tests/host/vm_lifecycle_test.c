@@ -3,6 +3,7 @@
  * fake arch hooks that take real resources -- pages from a pg_pool for the
  * "second-stage tables", bits of a bitmap for the "VM identifier" -- so a
  * missing or unpaired hook call shows up as a leak. */
+#define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
 #include <time.h>
 #include <setjmp.h>
@@ -190,9 +191,14 @@ int vm_arch_create(struct vm *m)
  * VM_CREATED per client, VM_DESTROYED only for one (optee_med.c), and
  * destroy lets it go (arm64 vm_arch_destroy). tee_rc: registering's answer. */
 static bool tee_on[NR_VMS];
+static int tee_slow;                    /* 1: the next call takes 20 ms, then 2 */
 static int n_tee_created, n_tee_destroyed, tee_rc;
 int vm_arch_tee(struct vm *m, bool on)
 {
+    if (__atomic_load_n(&tee_slow, __ATOMIC_ACQUIRE) == 1) {
+        __atomic_store_n(&tee_slow, 2, __ATOMIC_RELEASE);
+        nanosleep(&(struct timespec){ .tv_nsec = 20000000L }, NULL);
+    }
     if (on && tee_rc != VM_LC_OK)
         return tee_rc;
     n_tee_created += on && !tee_on[m->id];
@@ -218,11 +224,18 @@ int vm_arch_destroy(struct vm *m)
 /* its devices quieted on reset and destroy -- before the IOMMU
  * lets them go (quiesce_iommu: n_iommu when it ran). */
 static int n_quiesce, quiesce_iommu = -1;
+static int slow;                /* 1: a function's reset has 2 s, or until 3 */
 void vm_arch_dev_quiesce(struct vm *m)
 {
     (void)m;
     n_quiesce++;
     quiesce_iommu = n_iommu;
+    if (__atomic_load_n(&slow, __ATOMIC_ACQUIRE) == 1) {
+        __atomic_store_n(&slow, 2, __ATOMIC_RELEASE);
+        for (u32 i = 0; i < 2000U && __atomic_load_n(&slow, __ATOMIC_ACQUIRE) != 3; i++)
+            nanosleep(&(struct timespec){ .tv_nsec = 1000000L }, NULL);
+        __atomic_store_n(&slow, 0, __ATOMIC_RELEASE);
+    }
 }
 
 /* the firmware forgets the last guest: reset only. */
@@ -482,6 +495,9 @@ static void affinity_case(void)
     reset_counts();
     TEST_ASSERT(set(v2, 0, 2, false) == VM_LC_EBUSY);
     TEST_ASSERT(set(v2, 3, 0, true) == VM_LC_EBUSY);
+    vm[1].lc = VM_LC_EMPTY;     /* a static VM counts while it is off too */
+    TEST_ASSERT(set(v2, 1, 2, true) == VM_LC_EBUSY);
+    vm[1].lc = VM_LC_STARTED;
     TEST_ASSERT(set(v2, 1, 2, true) == VM_LC_EBUSY);
     TEST_ASSERT(v2->config->vcpu_pcpu[0] == 2 && v2->config->vcpu_pcpu[1] == 3 &&
                 !v2->config->rt && n_ptreset == 0);
@@ -519,6 +535,141 @@ static void affinity_case(void)
     TEST_ASSERT(vm_destroy(v2) == VM_LC_OK);
     pause(v3, true);
     TEST_ASSERT(vm_destroy(v3) == VM_LC_OK);
+
+    /* The first to hold a pCPU wins. A real-time VM2 resets, CREATED while
+     * its device model loads it again; VM3's creates its VM meanwhile. */
+    TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_OK);       /* its first launch: VM3 only created */
+    TEST_ASSERT(vm_start(v2) == VM_LC_OK);
+    TEST_ASSERT(vm_destroy(v3) == VM_LC_OK);
+    pause(v2, true);
+    TEST_ASSERT(vm_reset(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_create(v3, &vm_configs[3]) == VM_LC_OK && v2->lc == VM_LC_CREATED);
+    TEST_ASSERT(vm_start(v3) == VM_LC_EBUSY && set(v3, 2, 3, false) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_start(v2) == VM_LC_OK && v2->config->rt);
+    pause(v2, true);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK);
+    /* Started on the board's own, VM3 holds them, its reset included, to
+     * its destroy. */
+    TEST_ASSERT(vm_start(v3) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_EBUSY);
+    pause(v3, true);
+    TEST_ASSERT(vm_reset(v3) == VM_LC_OK && set(v2, 3, 2, true) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_destroy(v3) == VM_LC_OK && vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_OK);
+    TEST_ASSERT(vm_destroy(v3) == VM_LC_OK && vm_destroy(v2) == VM_LC_OK);
+
+    /* A refused call holds nothing: the TEE full, a pCPU of the Service
+     * VM's, a real-time VM on one pCPU twice. */
+    TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK && vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+    tee_rc = VM_LC_ENOSPC;
+    TEST_ASSERT(vm_set_affinity(v3, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, false, true) == VM_LC_ENOSPC);
+    tee_rc = VM_LC_OK;
+    TEST_ASSERT(set(v3, 0, 2, false) == VM_LC_EBUSY && set(v3, 2, 2, true) == VM_LC_EINVAL);
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_OK);
+    /* A destroy that fails keeps the hold: its vCPUs not stopped yet, or
+     * the arch's part refused. */
+    TEST_ASSERT(vm_start(v2) == VM_LC_OK && vm_destroy(v2) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v3, 2, 1, false) == VM_LC_EBUSY);
+    pause(v2, true);
+    arch_destroy_rc = VM_LC_EBUSY;
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_EBUSY && set(v3, 2, 1, false) == VM_LC_EBUSY);
+    arch_destroy_rc = 0;
+    /* Set before any start is a hold too, and one destroyed unstarted ends;
+     * two that are not real-time share. Set again, the old pCPUs are free,
+     * and the VM that took them keeps them. */
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(set(v3, 2, 3, false) == VM_LC_OK && set(v2, 3, 2, true) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v2, 3, 2, false) == VM_LC_OK && set(v3, 2, 3, true) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v2, 1, 1, false) == VM_LC_OK && set(v3, 2, 3, true) == VM_LC_OK);
+    TEST_ASSERT(set(v2, 2, 3, false) == VM_LC_EBUSY && v2->config->vcpu_pcpu[0] == 1 && vm_start(v2) == VM_LC_OK);
+    pause(v2, true);
+    TEST_ASSERT(vm_destroy(v3) == VM_LC_OK && vm_destroy(v2) == VM_LC_OK);
+}
+
+/* Two CPUs claim pCPUs 2-3 at once: VM3's call comes while VM2's
+ * SET_AFFINITY is between its check and its hold (in vm_arch_tee). It
+ * waits, then finds them held. */
+static int claim_rc;
+
+static void *claim_thread(void *arg)
+{
+    claim_rc = vm_set_affinity(arg, (const u8[VCPUS_PER_VM]){3, 2}, 2U, true, false, true);
+    __atomic_store_n(&tee_slow, 2, __ATOMIC_RELEASE);   /* refused before it */
+    return NULL;
+}
+
+static void claim_race(void)
+{
+    struct vm *v2 = &vm[2], *v3 = &vm[3];
+    pthread_t t;
+
+    for (u32 i = 0; i < 2U; i++) {
+        TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK && vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+        __atomic_store_n(&tee_slow, 1, __ATOMIC_RELEASE);
+        TEST_ASSERT(pthread_create(&t, NULL, claim_thread, v2) == 0);
+        while (__atomic_load_n(&tee_slow, __ATOMIC_ACQUIRE) == 1)
+            ;
+        TEST_ASSERT((i == 0U ? set(v3, 2, 3, false) : vm_start(v3)) == VM_LC_EBUSY);
+        TEST_ASSERT(pthread_join(t, NULL) == 0 && claim_rc == VM_LC_OK && vm_start(v2) == VM_LC_OK);
+        pause(v2, true);
+        pause(v3, true);
+        TEST_ASSERT(vm_destroy(v3) == VM_LC_OK && vm_destroy(v2) == VM_LC_OK);
+    }
+}
+
+static void *destroy_thread(void *arg)
+{
+    claim_rc = vm_destroy(arg);
+    return NULL;
+}
+
+static int create_rc, creating;
+
+static void *create_thread(void *arg)
+{
+    __atomic_store_n(&creating, 1, __ATOMIC_RELEASE);
+    create_rc = vm_create(arg, &vm_configs[2]);
+    __atomic_store_n(&creating, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+/* A create of VM2 waits for VM2's slow destroy, VM3's claims do not. And
+ * VM2's old hold is over at every point of that create. */
+static void create_race(void)
+{
+    struct vm *v2 = &vm[2], *v3 = &vm[3];
+    pthread_t d, c;
+    int rc = VM_LC_OK;
+
+    for (u32 i = 0; i < 200U; i++) {
+        TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK && vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+        TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_OK);
+        if (i == 0U) {
+            __atomic_store_n(&slow, 1, __ATOMIC_RELEASE);
+            TEST_ASSERT(pthread_create(&d, NULL, destroy_thread, v2) == 0);
+            while (__atomic_load_n(&slow, __ATOMIC_ACQUIRE) == 1)
+                ;
+        } else {
+            TEST_ASSERT(vm_destroy(v2) == VM_LC_OK);
+        }
+        __atomic_store_n(&creating, 1, __ATOMIC_RELEASE);
+        TEST_ASSERT(pthread_create(&c, NULL, create_thread, v2) == 0);
+        if (i == 0U) {
+            nanosleep(&(struct timespec){ .tv_nsec = 20000000L }, NULL);    /* it waits by now */
+            TEST_ASSERT(set(v3, 1, 1, false) == VM_LC_OK && vm_start(v3) == VM_LC_OK);
+            TEST_ASSERT(__atomic_exchange_n(&slow, 3, __ATOMIC_ACQ_REL) == 2);
+            TEST_ASSERT(pthread_join(d, NULL) == 0 && claim_rc == VM_LC_OK);
+            pause(v3, true);
+            TEST_ASSERT(vm_reset(v3) == VM_LC_OK);
+        }
+        while (__atomic_load_n(&creating, __ATOMIC_ACQUIRE) != 0)
+            rc |= set(v3, 2, 3, true);
+        TEST_ASSERT(pthread_join(c, NULL) == 0 && create_rc == VM_LC_OK && rc == VM_LC_OK);
+        TEST_ASSERT(set(v3, 2, 3, true) == VM_LC_OK);
+        TEST_ASSERT(vm_destroy(v3) == VM_LC_OK && vm_destroy(v2) == VM_LC_OK);
+    }
 }
 
 static int stop_done;
@@ -889,6 +1040,8 @@ int main(void)
     leaving_case();
     system_off_case();
     affinity_case();
+    claim_race();
+    create_race();
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

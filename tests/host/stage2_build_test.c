@@ -414,18 +414,9 @@ static void test_forward_windows(void)
                     !mapped(c->arch.fwd_win[w].base + c->arch.fwd_win[w].size - 1U));
 }
 
-/* ADR-0038: a post-launched VM is built without RAM (its window stays
- * unmapped and the self-check insists), and no Service VM may take one as
- * its peer -- it has no RAM partition to map. */
-static void test_post_launched(void)
-{
-    /* every slot the board configures gives its guest 1..VCPUS_PER_VM vCPUs
-     * (vm_init halts otherwise) */
-    for (u32 v = 0; v < (u32)NR_VMS; v++)
-        TEST_ASSERT(vm_configs[v].nr_vcpus >= 1U && vm_configs[v].nr_vcpus <= VCPUS_PER_VM);
 #if !defined(CONFIG_GUEST_SVM) && CONFIG_NR_VMS > 2
-    const struct vm_config *c = &vm_configs[2];
-
+static void post_launched_slot(const struct vm_config *c)
+{
     TEST_ASSERT(c->load_order == VM_LOAD_POST_LAUNCHED && c->mem_size != 0);
     /* ADR-0039: the DM's layout is this slot's. The vGIC, vuart and
      * watchdog are the board's: the DM reads them from the Service VM's
@@ -470,9 +461,34 @@ static void test_post_launched(void)
     TEST_ASSERT(!stage2_build_check(root, c));
 
     struct vm_config peer = vm_configs[0];
-    peer.peer_ram_vm = 2;
+    peer.peer_ram_vm = (u32)(c - vm_configs);
     peer.peer_ram_ipa = 0x100000000ULL;
     TEST_ASSERT(build(&peer, PG_POOL_PAGES) != 0);
+}
+#endif
+
+/* ADR-0038: a post-launched VM is built without RAM (its window stays
+ * unmapped and the self-check insists), and no Service VM may take one as
+ * its peer -- it has no RAM partition to map. */
+static void test_post_launched(void)
+{
+    /* every slot the board configures gives its guest 1..VCPUS_PER_VM vCPUs
+     * (vm_init halts otherwise) */
+    for (u32 v = 0; v < (u32)NR_VMS; v++)
+        TEST_ASSERT(vm_configs[v].nr_vcpus >= 1U && vm_configs[v].nr_vcpus <= VCPUS_PER_VM);
+#if !defined(CONFIG_GUEST_SVM) && CONFIG_NR_VMS > 2
+    u32 post = 0U;
+
+    /* two VMs the DM launches; no two VMs share a VMID (their TLB entries) */
+    for (u32 v = 0; v < (u32)NR_VMS; v++) {
+        post += vm_configs[v].load_order == VM_LOAD_POST_LAUNCHED ? 1U : 0U;
+        for (u32 o = 0; o < v; o++)
+            TEST_ASSERT(vm_configs[v].arch.vmid != vm_configs[o].arch.vmid);
+    }
+    TEST_ASSERT(post >= 2U);
+    for (u32 v = 0; v < (u32)NR_VMS; v++)
+        if (vm_configs[v].load_order == VM_LOAD_POST_LAUNCHED)
+            post_launched_slot(&vm_configs[v]);
 #endif
 }
 

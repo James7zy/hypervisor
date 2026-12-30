@@ -812,8 +812,9 @@ class Qemu:
         self.send("vm_list\n")
         self.wait(r"^\s*0\s+0-1\s+on(?:\s+\*)?\n")
         self.wait(r"^\s*1\s+0-1\s+" + ("halted" if stopped else "on") + r"(?:\s+\*)?\n")
-        # ADR-0038: VM2 is post-launched -- EMPTY, every vCPU OFF.
+        # ADR-0038: VM2 and VM3 are post-launched -- EMPTY, every vCPU OFF.
         self.wait(r"^\s*2\s+2-3\s+halted(?:\s+\*)?\n")
+        self.wait(r"^\s*3\s+2-3\s+halted(?:\s+\*)?\n")
         self.wait(r"hv> ")
 
     def focus(self, vm):
@@ -1209,7 +1210,7 @@ def run(log):
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
         # the ioeventfd / irqfd checks refuse what they must (EINVAL
         # -22, EEXIST -17, ENOSPC -28, ENOENT -2, EBADF -9, EBUSY -16), on
-        # VM 3, which does not exist; the tool exits holding seven
+        # VM 3, which is EMPTY here; the tool exits holding seven
         # ioeventfds and an irqfd, and the close drops them (the kernel
         # logs each, also on this console: keep the tool's lines).
         iofd = [l for l in q.command("/hsm_test 0 iofd").splitlines() if l.startswith("HSM: ")]
