@@ -29,7 +29,8 @@
 发布者只改 pending 集合，从不碰影子。
 
 分配（HV-042/ARM 第一片，2026-12-01）：**LR0 = timer**；**LR1–LR3 由 SGI 与 SPI 共用**。待投的
-SGI 在 `sgi_pending`（16 位，`sgi_lock`），待投的 SPI 在 `spi_pend[16]`（1024 位，`spi_lock`）；
+SGI 在 `sgi_pending`，待投的 SPI 在 `spi_pend[16]`（1024 位），都由这个 vCPU 自己的 `spi_lock` 保护
+（2026-12-29 前 SGI 用一把全局锁，见[SGI 的锁](../../superpowers/specs/2026-12-30-sgi-lock-per-vcpu.md)）；
 二者都是集合，同号边沿合并，不会丢。`vgic_flush` 按 INTID 从小到大放进空 LR（见第 2、4 节）。
 
 **直通 SPI（HV-019/ARM）**：`vm_arch_ptdev_bind` 在分发器影子里记 `pt_phys[virt] = phys`（2026-12-24 补：经 `vgicd_spi_bind`）。flush
@@ -183,8 +184,8 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 
 - **本地**：锁内置位，解锁后 `vgic_flush(target)`。
 - **远程**：锁内置位，解锁后 `vgic_kick`：`dmb ish`，再看目标是不是它的 pCPU 的 `cur_vcpu`，是才 `gic_kick_pcpu`（2026-12-29 改，见下面的屏障规则）。
-- **目标核**：kick 分支调用 `vgic_flush(current_vcpu())`。flush 在各自的锁下**取走**已使能的
-  SGI/SPI 位，放置后把放不下的**放回**；`sgi_lock` 与 `spi_lock` 从不嵌套。取走与放回之间发布者
+- **目标核**：kick 分支调用 `vgic_flush(current_vcpu())`。flush 在 `spi_lock` 下分两段**取走**已使能的
+  SGI/SPI 位，放置后把放不下的**放回**；这些段互不嵌套，`spi_lock` 之内不再拿任何锁。取走与放回之间发布者
   新置的位留在集合里，由随后的 kick 或下一次 flush 处理。2026-12-28 补：确认暂停之后 `current_vcpu()` 是 NULL，kick 不 flush；
   位留在集合里，等目标下一次换入（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md) D3）。
   同日补：flush 在 kick 分支任何离开之前做。一次 kick 可能同时带来别的 VM 的暂停，先离开的话，循环重选同一个 vCPU 时不 restore，中断就没人列入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md) F1）。
@@ -227,7 +228,7 @@ sequenceDiagram
     K->>T: 物理 SGI
     T->>T: drop + deactivate，检查 owner->off
     T->>R: flush 本核当前 vCPU
-    R->>R: 分别在 sgi_lock / spi_lock 下取走已使能的位
+    R->>R: 在自己的 spi_lock 下分两段取走已使能的 SGI、SPI
     R->>R: vgic_lr_place 放进 LR1–LR3，写 live + 影子
     R->>R: 放不下的放回集合，占用的 LR 置 EOI
     R-->>T: 返回

@@ -68,7 +68,7 @@ RK3588，pCPU0–3 为 A55 r2p0，pCPU4–7 为 A76 r4p0，都有 LSE（`ID_AA64
 
 可以从 EL1 打、而且屏蔽 IRQ 时取的锁（读码）：
 
-- **跨 VM**：`sgi_lock`（最便宜）、直通 SPI 的 `pt_lock`、`pt_mmio.c` 的 `pt_lock`、`s2_op_lock`、`vdev_lock`、`ptdev_lock`、`iommu_lock`、物理 ITS 的 `its_lock`、`calls_lock`、`print_lock`，以及每个 pCPU 的 `q_lock` 和 `hv_timer` 锁。
+- **跨 VM**：~~`sgi_lock`（最便宜）~~（2026-12-29 去掉，见 [SGI 的锁](2026-12-30-sgi-lock-per-vcpu.md)）、直通 SPI 的 `pt_lock`、`pt_mmio.c` 的 `pt_lock`、`s2_op_lock`、`vdev_lock`、`ptdev_lock`、`iommu_lock`、物理 ITS 的 `its_lock`、`calls_lock`、`print_lock`，以及每个 pCPU 的 `q_lock` 和 `hv_timer` 锁。
 - **VM 内**：`vgic_lock`、`its.lock`、`virq.lock`、`irq_lock`、`lc_lock`、vuart 和 vwdt 的锁、`spi_lock`。
 
 只测了 `sgi_lock` 和 `vgic_lock`。其余的每次陷入做的事更多，节奏更慢（推断）。
