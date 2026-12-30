@@ -21,6 +21,10 @@ static struct vm_config launch_cfg[NR_VMS];
  * then change one: one at a time, so two VMs cannot both claim a pCPU.
  * Taken before any VM's lifecycle lock. */
 static struct spinlock affinity_lock = SPINLOCK_INIT;
+/* A post-launched VM holds its pCPUs from its SET_AFFINITY or start to its
+ * destroy, first come: pcpus_held, set under affinity_lock with the check, is
+ * the creation that took them; the next (VM's own lock) leaves it behind. */
+static u32 creations[NR_VMS], pcpus_held[NR_VMS];
 
 void vm_lc_lock(struct vm *m)
 {
@@ -106,6 +110,7 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
 {
     if (m->lc != VM_LC_EMPTY)
         return VM_LC_EINVAL;
+    __atomic_store_n(&creations[m->id], creations[m->id] + 1U, __ATOMIC_RELAXED);
     if (cfg->load_order == VM_LOAD_POST_LAUNCHED && cfg != &launch_cfg[m->id]) {
         struct vm_config *l = &launch_cfg[m->id];
 
@@ -156,8 +161,8 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
 /*
  * may m's vCPUs run on pcpu[] (and, rt, own them)? Every other VM
  * counts -- a static one always (its pinning is the board's, whether it
- * runs or not), a post-launched one unless EMPTY. The Service VM's pCPUs
- * and a real-time VM's are nobody else's; a real-time VM shares with
+ * runs or not), a post-launched one while it holds them. The Service VM's
+ * pCPUs and a real-time VM's are nobody else's; a real-time VM shares with
  * nothing, not even itself. Under affinity_lock.
  */
 static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n,
@@ -176,9 +181,11 @@ static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n
         const struct vm *o = &vm[k];
         /* o's own lock is not held: it may be created meanwhile */
         const struct vm_config *c = __atomic_load_n(&o->config, __ATOMIC_ACQUIRE);
+        /* lc first: a create counts itself before it is CREATED */
+        bool held = __atomic_load_n(&o->lc, __ATOMIC_ACQUIRE) != VM_LC_EMPTY &&
+                    __atomic_load_n(&creations[k], __ATOMIC_RELAXED) == pcpus_held[k];
 
-        if (o == m || (c->load_order == VM_LOAD_POST_LAUNCHED &&
-                       __atomic_load_n(&o->lc, __ATOMIC_ACQUIRE) == VM_LC_EMPTY))
+        if (o == m || (c->load_order == VM_LOAD_POST_LAUNCHED && !held))
             continue;
         for (u32 i = 0; i < n; i++)
             if (vm_has_pcpu(o, pcpu[i]) &&
@@ -206,6 +213,7 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, b
         rc = vm_arch_tee(m, tee);
     if (rc == VM_LC_OK) {
         launch_affinity(&launch_cfg[m->id], pcpu, n, rt, pmu, tee);
+        pcpus_held[m->id] = creations[m->id];
         ptdev_reset_vm(m);      /* its passthrough lines follow it */
     }
     vm_lc_unlock(m);
@@ -236,8 +244,7 @@ int vm_start(struct vm *m)
     spin_lock(&affinity_lock);
     vm_lc_lock(m);
     if (m->lc == VM_LC_CREATED) {
-        /* once more at start -- a VM created since the device
-         * model set this one's affinity runs where the board put it. */
+        /* one whose affinity was never set claims the board's now */
         rc = m->config->load_order != VM_LOAD_POST_LAUNCHED ? VM_LC_OK :
              affinity_check(m, m->config->vcpu_pcpu, m->config->nr_vcpus,
                             m->config->rt);
@@ -247,6 +254,7 @@ int vm_start(struct vm *m)
          * runs this vCPU before it is queued (same as the boot path). */
         __atomic_store_n(&m->vcpu[0].state, VCPU_RUNNABLE, __ATOMIC_RELEASE);
         __atomic_store_n(&m->lc, VM_LC_STARTED, __ATOMIC_RELAXED);
+        pcpus_held[m->id] = creations[m->id];
     }
     vm_lc_unlock(m);
     spin_unlock(&affinity_lock);

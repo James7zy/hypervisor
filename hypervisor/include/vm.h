@@ -272,7 +272,8 @@ void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 int  vm_create(struct vm *m, const struct vm_config *cfg);
 /* vCPU0 becomes RUNNABLE. At boot sched_init queues it; a run-time start
  * also queues it and kicks its pCPU (the hypercall does). A post-launched
- * VM whose pCPUs another VM took since its affinity was set: VM_LC_EBUSY. */
+ * VM holds its pCPUs from vm_set_affinity or its start, across resets, to
+ * its destroy; VM_LC_EBUSY where another VM's hold excludes it. */
 int  vm_start(struct vm *m);
 /* the device model's affinity for a CREATED post-launched VM --
  * its n vCPUs (1..VCPUS_PER_VM, its nr_vcpus from now), vCPU i on pCPU
@@ -281,7 +282,7 @@ int  vm_start(struct vm *m);
  * the board's. VM_LC_EPERM: not post-launched; VM_LC_EINVAL: not CREATED,
  * n out of range, a pCPU out of range, real-time naming one pCPU twice, or
  * the PMU without real-time or without a PMU (vm_arch_pmu_ok); VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
- * or (real-time) one any other VM is affined to. tee (vm_config.tee): the
+ * or (real-time) one any other VM holds. tee (vm_config.tee): the
  * VM a TEE client, asked of vm_arch_tee last and only when it changes,
  * whose refusal is the call's; a refused call changes nothing. */
 int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu, bool tee);

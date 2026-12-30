@@ -62,9 +62,10 @@ struct vm;
  * EINVAL: not CREATED, malformed, a pCPU out of range, or real-time with
  * two vCPUs on one pCPU, or the PMU without real-time or on a CPU without
  * one, or the TEE where there is none; EBUSY: a pCPU of the Service VM or
- * of a real-time VM, or, real-time, one any other VM is affined to; ENOSPC
- * (1.14; EBUSY before): the TEE has no room. VM_START answers EBUSY too if
- * another VM took one of its pCPUs since. */
+ * of a real-time VM, or, real-time, one any other VM holds (a static VM
+ * always, a post-launched one from this call or VM_START to VM_DESTROY);
+ * ENOSPC (1.14; EBUSY before): the TEE has no room. VM_START of a VM this
+ * was not called for answers EBUSY too, for its board's pCPUs. */
 #define HC_VM_SET_AFFINITY HC_NR(HC_MOD_VM, 7)
 #define HC_AFFINITY_RT     1ULL
 #define HC_AFFINITY_PMU    2ULL

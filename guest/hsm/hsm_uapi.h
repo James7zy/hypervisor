@@ -183,8 +183,9 @@ struct hv_hsm_dev {
  * device model did not launch; EINVAL: not CREATED, the caller itself,
  * a malformed request, a pCPU that does not exist, or real-time with two
  * vCPUs on one pCPU; EBUSY: a pCPU of the Service VM or of a real-time
- * VM, or (real-time) one any other VM runs on. VM_START answers EBUSY too
- * if another VM took one of its pCPUs meanwhile. */
+ * VM, or (real-time) one any other VM holds: a static VM always, one a
+ * device model launched from this call or VM_START to VM_DESTROY. VM_START
+ * without this call answers EBUSY too, for the configured pCPUs. */
 struct hv_hsm_vm_affinity {
     unsigned int       vmid;
     unsigned int       flags;      /* HV_HSM_AFFINITY_* */

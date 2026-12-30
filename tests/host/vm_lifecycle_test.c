@@ -501,10 +501,9 @@ static void affinity_case(void)
     TEST_ASSERT(set(v3, 1, 2, false) == VM_LC_EBUSY);
     TEST_ASSERT(set(v3, 3, 1, false) == VM_LC_EBUSY);
     TEST_ASSERT(vm_start(v3) == VM_LC_EBUSY && v3->lc == VM_LC_CREATED);
-    /* ...and VM3 created on them first refuses VM2's start as well. */
-    TEST_ASSERT(vm_start(v2) == VM_LC_EBUSY && v2->lc == VM_LC_CREATED);
-    TEST_ASSERT(set(v3, 1, 1, false) == VM_LC_OK && vm_start(v3) == VM_LC_OK);
+    /* ...and VM3, only created on them, does not refuse VM2's start. */
     TEST_ASSERT(vm_start(v2) == VM_LC_OK && v2->lc == VM_LC_STARTED);
+    TEST_ASSERT(set(v3, 1, 1, false) == VM_LC_OK && vm_start(v3) == VM_LC_OK);
 
     /* Started: no change any more (a reset back to CREATED allows one). */
     TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_EINVAL);
