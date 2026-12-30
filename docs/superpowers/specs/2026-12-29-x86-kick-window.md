@@ -225,9 +225,9 @@ kick 可以最低，因为 x86 的 kick 不带数据（源码）：
 已知缺口：
 
 - G1 **直通 MSI 仍会打断别的 VM**（源码）。MSI 在 IOMMU 的中断重映射后按固定的主机向量送到绑定时目标 vCPU 的 pCPU，不看那里当前是谁；VT-d 没有用 posted 格式的 IRTE。
-  MSI 当场 EOI，速率由设备决定，与 arm64 的 kick-storm G2 相同。arm64 已由 [MSI 风暴](2026-12-29-device-interrupt-storm.md) 限制；x86 的 `vm_arch_msi_settle` 是空的，仍是缺口。本片之后它不能再压住定时器，每次窗口也只接一个。
+  MSI 当场 EOI，速率由设备决定，与 arm64 的 kick-storm G2 相同。arm64 已由 [MSI 风暴](2026-12-29-device-interrupt-storm.md) 限制；x86 的 `vm_arch_msi_settle` 是空的，仍是缺口（2026-12-29 已复现：受害 VM 应得约 50 %，SVM 上剩 0.4–0.9 %，VMX 上剩 20–22 %；修复搁置，见 [x86-device-storm](2026-12-29-x86-device-storm.md)）。本片之后它不能再压住定时器，每次窗口也只接一个。
   设备之间也有 X5 的关系：高槽位的 MSI 风暴可以压住别的 VM 低槽位的 MSI 和 GSI（源码，没有测）；次序解决不了，要限制设备的速率。
-- G2 **直通 INTx 可能不限次数**（源码，没有复现）。兄弟 vCPU 把 vIOAPIC 的 RTE 改成边沿再改回电平，会清掉 remote IRR 并走 `virq_eoi`，重新打开物理引脚；线一直为高时又来一个中断，送到 vCPU 0 的 pCPU。
+- G2 （已关闭，2026-12-29：[x86-device-storm](2026-12-29-x86-device-storm.md) 复现并修复，规则 6）**直通 INTx 可能不限次数**（源码，没有复现）。兄弟 vCPU 把 vIOAPIC 的 RTE 改成边沿再改回电平，会清掉 remote IRR 并走 `virq_eoi`，重新打开物理引脚；线一直为高时又来一个中断，送到 vCPU 0 的 pCPU。
   这是 arm64 [irq-steal](2026-12-29-irq-steal.md) S1、S2 的对应物，需要有直通 INTx。与 G1 一起处理。
 - G3 **INIT / SIPI 各打印一行，没有限流**。攻击时每个时间片约两行，INIT 那行在共享的 pCPU 上打印。115200 波特的真串口上一行约 5 ms（推断），会偷走可观的时间。
   arm64 的 PSCI CPU_ON / CPU_OFF 也不限流。改法是用现成的 `vm_log_ok`，但门禁按行匹配 INIT / SIPI，两个架构应一起改。
