@@ -35,7 +35,7 @@ virtio-pci（`make dm-x86` 编过；x86 的 Linux gate 没接，见"不做"）�
 |---|---|---|
 | PCI vdev 类型（`DEFINE_PCI_DEVTYPE`） | `virtio_rnd_init(ctx, where, fd)` → `virtio_attach(VIRTIO_ID_RNG)` | 传输由 arch 决定，后端不认 PCI |
 | 自己打开 `/dev/random` | 调用方传 fd，DM 打开 `/dev/urandom` | 票面要求 urandom；host 测试能换成管道注入短读 |
-| rx 线程 + 互斥锁 + VBS-K | 在 `qnotify` 里同步处理 | DM 是单线程循环；urandom 不阻塞 |
+| rx 线程 + 互斥锁 + VBS-K | 在 `qnotify` 里同步处理 | DM 是单线程循环；urandom 不阻塞（2026-12-30 更正：内核随机数有种子之后才不阻塞，DM 在创建 VM 之前先等，见 [spec](2026-12-30-dm-rng-seed-wait.md)） |
 | 每条链只取 1 段、不看 flags | 至多 16 段，一次 `readv` 填满；链里有设备只读段就整条拒绝（used 长度 0，不读熵源，计 `refused`） | guest 不可信：不能往驱动标成只读的缓冲写 |
 | 读失败 / 读到 0：`vq_retchain` 等下次 notify | 按实际读到的长度（可能是 0）交还 | 驱动在等这块缓冲，不会再 notify；交还 0 字节它会重发 |
 | `virtio_rnd_reset` = `virtio_reset_dev` + VBS-K | 不设 `reset`，核心自己复位 base | 去掉 VBS-K 后两者等价 |
@@ -61,7 +61,7 @@ Image 一致；gate 里两个模块在钉住的 Image 上 `insmod` 成功（`rng
 - **复用**：`struct virtio_ops`（ACRN 的设备操作表，Strategy 的函数指针表形态）与传输接缝 `virtio_attach`（Bridge：后端与传输
   各自变化）原样用，和 console / blk / net 同一种接法；熵源是一个 fd，和 net 的 tap fd 一样由调用方注入。
 - **放弃**：给熵源抽一个"source"接口或函数指针（只有 urandom 一种，fd 已经能在测试里换成管道）；保留 ACRN 的线程模型或
-  `dm_add_fd` 事件源（urandom 不阻塞，同步处理就够）。
+  `dm_add_fd` 事件源（urandom 不阻塞，同步处理就够；2026-12-30 更正同上表）。
 
 ## 时序
 
