@@ -80,6 +80,7 @@ struct smmu_mem {
     u64 pool[CONFIG_IOMMU_POOL_PAGES][512];
 };
 _Static_assert(sizeof(struct smmu_mem) <= 0x200000U, "the SMMU tables fit their 2 MB block");
+_Static_assert(CONFIG_IOMMU_POOL_PAGES <= PG_POOL_PAGES, "pg_pool_init takes the pool");
 _Static_assert((BOARD_SMMU_MEM_PA & 0x1FFFFFUL) == 0UL, "the block is 2 MB aligned");
 static struct smmu_mem *const mem = (struct smmu_mem *)BOARD_SMMU_MEM_PA;
 static u64 *const l1 = mem->l1;

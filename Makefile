@@ -77,6 +77,9 @@ CFLAGS := \
     -fno-strict-aliasing \
     -Wall -Wextra -Werror -O2 -g
 
+# the Linux profiles' VM slots: arm64 has a second one for the device model
+LINUX_NR_VMS_arm64 := 4
+LINUX_NR_VMS_x86   := 3
 ifeq ($(HV_GUEST),svm)
 CFLAGS += -DCONFIG_GUEST_SVM=1
 else ifeq ($(HV_GUEST),svm_dual)
@@ -162,29 +165,30 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X8
 CFLAGS += -DCONFIG_X86_WX_TEST=1
 CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),linux)
-# ADR-0038: VM2 is post-launched (the device model creates it).
-CFLAGS += -DCONFIG_NR_VMS=3
+# ADR-0038: VM2 and VM3 are post-launched (the device model creates them).
+CFLAGS += -DCONFIG_NR_VMS=$(LINUX_NR_VMS_$(ARCH))
 # X86_PF_HOLDER=1: x86's VM1 holds the igb PF (board.h; make test-x86-dm).
 CFLAGS += $(if $(X86_PF_HOLDER),-DCONFIG_X86_PF_HOLDER=1)
 else ifeq ($(HV_GUEST),linux_tee_clients)
 # linux with VM1 a TEE client and an OP-TEE node in VM0's and VM1's guest
 # DTB: both Linux VMs reach OP-TEE, under TF-A + OP-TEE only.
-CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_TEE_CLIENTS=1
+CFLAGS += -DCONFIG_NR_VMS=$(LINUX_NR_VMS_$(ARCH)) -DCONFIG_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),linux_smmu)
 # linux plus the SMMUv3 and the PCIe scan (make test-linux:
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The
 # SMMU's table pool, in its 2 MB block (BOARD_SMMU_MEM_PA) with the stream
-# table and queues, so at most about 500 pages: it mirrors VM2's 128 MB
-# (2 MB blocks when the DM got 2 MB pages, else 64 leaf tables of
-# scattered 4 KB ones) and VM1's, which
+# table and queues, so at most about 500 pages and no more than
+# CONFIG_PGTABLE_POOL_PAGES (pg_pool_init): it mirrors the 128 MB of VM2 and
+# of VM3 (2 MB blocks when the DM got 2 MB pages, else about 66 pages each
+# for scattered 4 KB ones) and VM1's, which
 # holds the igb PF (2 MB blocks: a few tables), and the Service VM's, which
 # holds the qemu-xhci (its 768 MB in 2 MB blocks), plus a stream-table page
 # per StreamID group. The CPU's (Stage-2), in
-# the board's carve-out since it left the image, keeps 192 for the three
+# the board's carve-out since it left the image, keeps 192 for the four
 # VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on
 # (GUEST_PSEUDO_NMI, the guest DTBs' bootargs): they mask interrupts with
 # the priority mask, VM2 with PSTATE.I, so the gate runs both.
-CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=88 \
+CFLAGS += -DCONFIG_NR_VMS=$(LINUX_NR_VMS_$(ARCH)) -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=160 \
           -DCONFIG_PGTABLE_POOL_PAGES=192 -DCONFIG_GUEST_PSEUDO_NMI=1
 else
 $(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_pmu', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_kick', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt', 'svm_x86_storm' or 'svm_x86_wx')
@@ -1456,7 +1460,7 @@ $(BUILD_DIR)/host/stage2_build_carveout_test: \
     devicemodel/arch/arm64/guest_layout.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) $(HOST_STAGE2_BUILD_FLAGS) -Idevicemodel/arch/arm64 -Iguest/hsm \
-	    $(if $(findstring _svm_,$@)$(findstring _carveout_,$@),-DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_XVM2=1 -DCONFIG_NR_VMS=2,-DCONFIG_NR_VMS=3) \
+	    $(if $(findstring _svm_,$@)$(findstring _carveout_,$@),-DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_XVM2=1 -DCONFIG_NR_VMS=2,-DCONFIG_NR_VMS=$(LINUX_NR_VMS_arm64)) \
 	    $(if $(findstring _carveout_,$@),-DCONFIG_SVM_CARVEOUT=1) \
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
 

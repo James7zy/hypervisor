@@ -148,6 +148,21 @@ const struct vm_config vm_configs[NR_VMS] = {
 #endif
 };
 #else
+/* A slot the device model launches a VM in ([2] below). Entry: the kernel;
+ * by default the RAM start, 2 MB aligned (booting.rst). */
+#ifndef BOARD_DM_VM_ENTRY
+#define BOARD_DM_VM_ENTRY BOARD_LINUX_RAM_IPA
+#endif
+#ifndef BOARD_DM_VM_VCPU_PCPU
+#define BOARD_DM_VM_VCPU_PCPU {2, 3}
+#endif
+#define DM_VM_SLOT(id)                                                      \
+    { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = (id),               \
+      .entry = BOARD_DM_VM_ENTRY, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA, \
+      .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,    \
+      .vcpu_pcpu = BOARD_DM_VM_VCPU_PCPU, .nr_vcpus = 2,                    \
+      VM_VUART_CONFIG, VM_VWDT_CONFIG }
+
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .arch.vmid = 1,
             .entry = BOARD_LINUX_IMAGE_PA - BOARD_LINUX_RAM_PA + BOARD_LINUX_RAM_IPA,
@@ -178,7 +193,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX2_RAM_PA,
             .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             /* 2x2-on-2 (M11 C T7, adjudication 9.2): VM1 shares pCPU0/1
-             * with VM0; pCPU2/3 belong to the post-launched VM2. */
+             * with VM0; pCPU2/3 belong to the post-launched VMs. */
             .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #ifdef BOARD_LINUX2_BOOT_LEN
             /* the hypervisor reboots it from its boot image. */
@@ -209,21 +224,10 @@ const struct vm_config vm_configs[NR_VMS] = {
      * ponytail: entry and x0 stay here until the HSM
      * can set vCPU registers.
      */
-    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = 3,
-#ifdef BOARD_DM_VM_ENTRY
-            .entry = BOARD_DM_VM_ENTRY,     /* the kernel, not the RAM */
-#else
-            /* the RAM start, 2 MB aligned (booting.rst). */
-            .entry = BOARD_LINUX_RAM_IPA,
+    [2] = DM_VM_SLOT(3),
 #endif
-            .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,
-            .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
-#ifdef BOARD_DM_VM_VCPU_PCPU
-            .vcpu_pcpu = BOARD_DM_VM_VCPU_PCPU, .nr_vcpus = 2,
-#else
-            .vcpu_pcpu = {2, 3}, .nr_vcpus = 2,
-#endif
-            VM_VUART_CONFIG, VM_VWDT_CONFIG },
+#if CONFIG_NR_VMS > 3
+    [3] = DM_VM_SLOT(4),
 #endif
 };
 #endif

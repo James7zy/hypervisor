@@ -268,7 +268,7 @@ static int evfd_cmd(int fd, const char *vm)
 }
 
 /* ioeventfd / irqfd refusals, printed as the errno each step got.
- * VM 3 does not exist, so nothing fires; the HSM keeps no VM object. A
+ * VM 3 is EMPTY, so nothing fires; the HSM keeps no VM object. A
  * second open of the device stands in for another DM. Exits with seven
  * ioeventfds and one irqfd registered: closing the file must drop them. */
 static int iofd_cmd(int fd, const char *vm)
@@ -839,16 +839,16 @@ int main(int argc, char **argv)
         close(fd);
         return fail(vm, "query flags");
     }
-    /* No VM 3: the Linux profile has three (ADR-0038 added VM2). */
+    /* No VM 4: the Linux profile has four at most (ADR-0038: VM2, VM3). */
     errno = 0;
-    if (query(fd, 3, 0, &st) >= 0 || errno != ENODEV) {
+    if (query(fd, 4, 0, &st) >= 0 || errno != ENODEV) {
         close(fd);
         return fail(vm, "query nodev");
     }
     /* Pause is Service-only: the role check runs before the vmid lookup, so
      * VM1 gets EPERM even for a nonexistent target. */
     errno = 0;
-    if (pause_vm(fd, 3) >= 0 || errno != (self == 0 ? ENODEV : EPERM)) {
+    if (pause_vm(fd, 4) >= 0 || errno != (self == 0 ? ENODEV : EPERM)) {
         close(fd);
         return fail(vm, "pause nodev");
     }
