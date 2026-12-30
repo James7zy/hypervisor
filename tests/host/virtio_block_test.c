@@ -16,7 +16,10 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/file.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <linux/virtio_blk.h>
 #include <linux/virtio_mmio.h>
@@ -24,6 +27,7 @@
 #include "mem.h"
 #include "virtio.h"
 #include "virtio_block.h"
+#include "vmmapi.h"
 
 int tests_run;
 int tests_failed;
@@ -39,35 +43,57 @@ void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
     return gmem + gpa;
 }
 
-static int pulses;
+static int pulses, astray;      /* of the first disk's line, of any other */
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
-    (void)ctx; (void)gsi; (void)op;
-    pulses++;
+    (void)ctx; (void)op;
+    if (gsi == 98)
+        pulses++;
+    else
+        astray++;
     return 0;
 }
 
-/* the transport's eventfd path, which this backend does not take. */
+/* The second disk is on eventfds, as the arm64 DM's are; the first's
+ * notifies and interrupts take the slow way. */
+static struct hv_hsm_ioeventfd iofd;
+static struct hv_hsm_irqfd irqfd;
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
-    (void)ctx; (void)a;
-    return -ENOSYS;
+    (void)ctx;
+    iofd = *a;
+    return 0;
 }
 
 int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
 {
-    (void)ctx; (void)a;
-    return -ENOSYS;
+    (void)ctx;
+    irqfd = *a;
+    return 0;
+}
+
+/* A file system without locks, or the kernel's. */
+static int no_locks;
+int flock(int fd, int op)
+{
+    if (no_locks) {
+        errno = ENOLCK;
+        return -1;
+    }
+    return (int)syscall(SYS_flock, fd, op);
 }
 
 /* The backend's completion source as dm_run sees it: its callback runs
- * only while enabled, on the loop's (here the main) thread. */
+ * only while enabled, on the loop's (here the main) thread. A later
+ * source takes its place; the second disk's kick came just before. */
 static int ev_fd = -1, ev_on;
 static void (*ev_cb)(void *);
 static void *ev_arg;
+static struct { int fd; void (*cb)(void *); void *arg; } source[2], kick;
 
 int dm_add_fd(int fd, void (*cb)(void *), void *arg)
 {
+    kick.fd = ev_fd, kick.cb = ev_cb, kick.arg = ev_arg;
     ev_fd = fd;
     ev_cb = cb;
     ev_arg = arg;
@@ -87,11 +113,16 @@ static pthread_t main_tid;
 static pthread_mutex_t gm = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gc = PTHREAD_COND_INITIALIZER;
 static int held, waiting, done, on_main, masked;
+static ino_t held_ino;          /* hold this file's I/O only; 0: all of it */
+static ino_t flushed;           /* the file of the last fdatasync */
 static char order[16];
 static unsigned int norder;
 
-static void gate_enter(void)
+static void gate_enter(int fd)
 {
+    struct stat sb = { 0 };
+
+    (void)fstat(fd, &sb);
     pthread_mutex_lock(&gm);
     if (pthread_equal(pthread_self(), main_tid)) {
         on_main++;
@@ -103,7 +134,7 @@ static void gate_enter(void)
         masked = sigismember(&m, SIGTERM) == 1 && sigismember(&m, SIGINT) == 1;
         waiting++;
         pthread_cond_broadcast(&gc);
-        while (held)
+        while (held && (held_ino == 0 || held_ino == sb.st_ino))
             pthread_cond_wait(&gc, &gm);
         waiting--;
     }
@@ -128,15 +159,15 @@ int __wrap_fdatasync(int fd);
 
 ssize_t __wrap_preadv(int fd, const struct iovec *iov, int n, off_t off)
 {
-    gate_enter();
-    ssize_t r = __real_preadv(fd, iov, n, off);
+    ssize_t r = __real_preadv(fd, iov, n, off);     /* held with its data read, not yet the guest's */
+    gate_enter(fd);
     gate_leave('R');
     return r;
 }
 
 ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off)
 {
-    gate_enter();
+    gate_enter(fd);
     ssize_t r = __real_pwritev(fd, iov, n, off);
     gate_leave('W');
     return r;
@@ -144,8 +175,13 @@ ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off)
 
 int __wrap_fdatasync(int fd)
 {
-    (void)fd;
-    gate_enter();
+    struct stat sb = { 0 };
+
+    (void)fstat(fd, &sb);
+    gate_enter(fd);
+    pthread_mutex_lock(&gm);
+    flushed = sb.st_ino;
+    pthread_mutex_unlock(&gm);
     gate_leave('F');
     return 0;
 }
@@ -188,10 +224,12 @@ static int gate_wait(const int *v, int want)
 }
 
 #define IPA 0x0b000200ULL
+static uint32_t at2;            /* the second disk: its registers and guest memory, this far on */
+#define SECOND  0x8000U
 #define QS  8U
-#define DESC(i) (((struct vring_desc *)gmem)[i])
-#define AVAIL   ((struct vring_avail *)(gmem + 0x100))
-#define USED    ((struct vring_used *)(gmem + 0x200))
+#define DESC(i) (((struct vring_desc *)(gmem + at2))[i])
+#define AVAIL   ((struct vring_avail *)(gmem + at2 + 0x100))
+#define USED    ((struct vring_used *)(gmem + at2 + 0x200))
 #define HDR     0x1000U
 #define DATA    0x2000U         /* 4 KB */
 #define STATUS  0x3000U
@@ -203,14 +241,27 @@ static int gate_wait(const int *v, int want)
 
 static uint64_t rd(uint64_t off)
 {
-    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = IPA + off, .size = 4 };
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = IPA + (at2 ? 0x200 : 0) + off, .size = 4 };
     TEST_ASSERT(emulate_mem(NULL, &r) == 0);
     return r.value;
 }
 static void wr(uint64_t off, uint64_t v)
 {
-    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_WRITE, .addr = IPA + off, .size = 4, .value = v };
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_WRITE, .addr = IPA + (at2 ? 0x200 : 0) + off, .size = 4, .value = v };
     TEST_ASSERT(emulate_mem(NULL, &r) == 0);
+}
+
+/* The driver's notify: a trapped write, or the second disk's ioeventfd. */
+static void notify(void)
+{
+    static const uint64_t one = 1;
+
+    if (at2 == 0) {
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        return;
+    }
+    TEST_ASSERT(write(iofd.fd, &one, 8) == 8);
+    kick.cb(kick.arg);
 }
 
 struct seg { uint32_t addr, len; uint16_t write; };
@@ -219,7 +270,7 @@ struct seg { uint32_t addr, len; uint16_t write; };
 static void offer(int at, const struct seg *s, int n)
 {
     for (int i = 0; i < n; i++)
-        DESC(at + i) = (struct vring_desc){ .addr = s[i].addr, .len = s[i].len,
+        DESC(at + i) = (struct vring_desc){ .addr = at2 + s[i].addr, .len = s[i].len,
             .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
                                 (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
             .next = (uint16_t)(at + i + 1) };
@@ -254,19 +305,19 @@ static uint32_t request(const struct seg *s, int n, uint8_t *status)
 {
     uint16_t u = USED->idx;
 
-    gmem[STATUS] = 0xEE;
+    gmem[at2 + STATUS] = 0xEE;
     offer(0, s, n);
-    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    notify();
     complete((uint16_t)(u + 1));
     TEST_ASSERT((uint16_t)(USED->idx - u) == 1);
-    *status = gmem[STATUS];
+    *status = gmem[at2 + STATUS];
     return USED->ring[u % QS].len;
 }
 
 static void header_at(uint32_t at, uint32_t type, uint64_t sector)
 {
     struct virtio_blk_outhdr h = { .type = type, .sector = sector };
-    memcpy(gmem + at, &h, sizeof(h));
+    memcpy(gmem + at2 + at, &h, sizeof(h));
 }
 
 static void header(uint32_t type, uint64_t sector)
@@ -298,7 +349,7 @@ static uint32_t request_indirect(uint32_t tbl, const struct seg *s, int n)
 /* A driver's bring-up with FLUSH and SEG_MAX, and `ring` (ring features). */
 static void bringup(uint32_t ring)
 {
-    memset(gmem, 0, sizeof(gmem));
+    memset(gmem + at2, 0, at2 ? SECOND : sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, (1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX) | ring);
@@ -308,12 +359,219 @@ static void bringup(uint32_t ring)
                            VIRTIO_CONFIG_S_FEATURES_OK);
     wr(VIRTIO_MMIO_QUEUE_SEL, 0);
     wr(VIRTIO_MMIO_QUEUE_NUM, QS);
-    wr(VIRTIO_MMIO_QUEUE_DESC_LOW, 0);
-    wr(VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x100);
-    wr(VIRTIO_MMIO_QUEUE_USED_LOW, 0x200);
+    wr(VIRTIO_MMIO_QUEUE_DESC_LOW, at2);
+    wr(VIRTIO_MMIO_QUEUE_AVAIL_LOW, at2 + 0x100);
+    wr(VIRTIO_MMIO_QUEUE_USED_LOW, at2 + 0x200);
     wr(VIRTIO_MMIO_QUEUE_READY, 1);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+}
+
+/* Drive disk k from here on: its registers, memory and completion source. */
+static void use(int k)
+{
+    at2 = k ? SECOND : 0;
+    ev_fd = source[k].fd;
+    ev_cb = source[k].cb;
+    ev_arg = source[k].arg;
+}
+
+/* The second disk's interrupts since the last call (its irqfd). */
+static uint64_t irqs2(void)
+{
+    uint64_t n = 0;
+
+    if (poll(&(struct pollfd){ .fd = irqfd.fd, .events = POLLIN }, 1, 0) == 1)
+        TEST_ASSERT(read(irqfd.fd, &n, 8) == 8);
+    return n;
+}
+
+/* A second disk is its own: file, size, ID, ring, slots, worker, kick,
+ * interrupt, reset, counts. Each step has one disk at work while the other
+ * is in its file. */
+static void two_disks(int fd)
+{
+    int fd2 = memfd_create("vblk-test2", MFD_CLOEXEC), fd3 = memfd_create("vblk-test3", MFD_CLOEXEC);
+    static struct vmctx ctx = { .vmid = 2, .abi_minor = 6 };
+    const struct virtio_where w2 = { .ipa = IPA + 0x200, .irq = 99, .slot = -1, .eventfds = 1 };
+    const struct seg w[] = { { HDR, 16, 0 }, { DATA, 512, 0 }, { STATUS, 1, 1 } };
+    const struct seg r[] = { { HDR, 16, 0 }, { DATA, 512, 1 }, { STATUS, 1, 1 } };
+    const struct seg f[] = { { HDR, 16, 0 }, { STATUS, 1, 1 } };
+    unsigned long long n0[4], n1[4], m0[4];
+    uint8_t buf[512], a[512], b[512], c[512], st;
+    struct stat s0, s1;
+    char path[32], path3[32];
+    uint16_t u;
+    int dn, p0;
+
+    memset(a, 0xA1, sizeof(a));
+    memset(b, 0xB2, sizeof(b));
+    memset(c, 0xC3, sizeof(c));
+    TEST_ASSERT(fd2 >= 0 && fd3 >= 0 && ftruncate(fd2, 8 * 512) == 0 && ftruncate(fd3, 100) == 0);
+    TEST_ASSERT(pwrite(fd2, c, 512, 5 * 512) == 512);
+    TEST_ASSERT(fstat(fd, &s0) == 0 && fstat(fd2, &s1) == 0);
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd2);
+    snprintf(path3, sizeof(path3), "/proc/self/fd/%d", fd3);
+
+    /* Refused, a second disk takes nothing: not its file's lock, not the
+     * first's place, no fd. */
+    close(dn = dup(fd));
+    TEST_ASSERT(flock(fd2, LOCK_EX) == 0);          /* another device model's disk */
+    TEST_ASSERT(virtio_block_init(&ctx, &w2, path) == -EBUSY);
+    TEST_ASSERT(flock(fd2, LOCK_UN) == 0);
+    TEST_ASSERT(virtio_block_init(&ctx, &w2, "/nonexistent/disk") == -ENOENT);
+    TEST_ASSERT(virtio_block_init(&ctx, &w2, path3) == -EINVAL);
+    TEST_ASSERT(virtio_block_init(&ctx, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 },
+                                  path) == -EEXIST);                /* the first's registers */
+    TEST_ASSERT(flock(fd2, LOCK_EX | LOCK_NB) == 0 && flock(fd2, LOCK_UN) == 0);
+    TEST_ASSERT((p0 = dup(fd)) == dn);              /* the lowest free fd still */
+    close(p0);
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK && flushed == s0.st_ino);
+
+    source[0].fd = ev_fd, source[0].cb = ev_cb, source[0].arg = ev_arg;
+    no_locks = 1;                                   /* its file system has none: taken as before */
+    TEST_ASSERT(virtio_block_init(&ctx, &w2, path) == 0);
+    no_locks = 0;
+    TEST_ASSERT(ev_fd != source[0].fd && ev_on && kick.fd == iofd.fd && kick.fd != source[0].fd);
+    TEST_ASSERT(iofd.addr == w2.ipa + VIRTIO_MMIO_QUEUE_NOTIFY && irqfd.virq == 99);
+    source[1].fd = ev_fd, source[1].cb = ev_cb, source[1].arg = ev_arg;
+    TEST_ASSERT(ftruncate(fd3, 512) == 0);
+    TEST_ASSERT(virtio_block_init(&ctx, &(struct virtio_where){ .ipa = IPA + 0x400, .irq = 100, .slot = -1 },
+                                  path3) == -EBUSY);                /* two at most */
+    if (tests_failed != 0)
+        return;                                     /* no second disk to drive */
+    use(1);
+    bringup(0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 8);
+
+    /* Disk 0 in its file with a write, its data already taken; disk 1
+     * tells its ID, writes, and its queue stops. */
+    use(0);
+    virtio_block_counts(0, &n0[0], &n0[1], &n0[2], &n0[3]);
+    memcpy(gmem + DATA, a, 512);
+    header(VIRTIO_BLK_T_OUT, 3);
+    gmem[STATUS] = 0xEE;
+    u = USED->idx;
+    held_ino = s0.st_ino;
+    gate_hold(1);
+    offer(0, w, 3);
+    notify();
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    p0 = pulses;
+    use(1);
+    header(VIRTIO_BLK_T_GET_ID, 0);
+    TEST_ASSERT(request(r, 3, &st) == 21 && memcmp(gmem + at2 + DATA, "hyper-vblk1\0", 12) == 0);
+    memcpy(gmem + at2 + DATA, b, 512);
+    header(VIRTIO_BLK_T_OUT, 3);
+    TEST_ASSERT(request(w, 3, &st) == 1 && st == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(pread(fd2, buf, 512, 3 * 512) == 512 && memcmp(buf, b, 512) == 0);
+    header(VIRTIO_BLK_T_OUT, 8);                    /* past its end, not disk 0's */
+    TEST_ASSERT(request(w, 3, &st) == 1 && st == VIRTIO_BLK_S_IOERR);
+    TEST_ASSERT(fstat(fd2, &s1) == 0 && s1.st_size == 8 * 512);
+    TEST_ASSERT(irqs2() == 3 && pulses == p0);      /* each interrupt its own disk's */
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);                 /* its queue stopped, not disk 0's */
+    use(0);
+    TEST_ASSERT(USED->idx == u && gmem[STATUS] == 0xEE);
+    gate_hold(0);
+    complete((uint16_t)(u + 1));
+    TEST_ASSERT((uint16_t)(USED->idx - u) == 1 && gmem[STATUS] == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(pread(fd, buf, 512, 3 * 512) == 512 && memcmp(buf, a, 512) == 0);
+    TEST_ASSERT(irqs2() == 0 && pulses == p0 + 1);
+
+    /* Disk 0 with a read's data in hand; disk 1 reads and flushes its own
+     * file, then is reset. */
+    memset(gmem + DATA, 0, 512);
+    header(VIRTIO_BLK_T_IN, 3);
+    gmem[STATUS] = 0xEE;
+    u = USED->idx;
+    gate_hold(1);
+    offer(0, r, 3);
+    notify();
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    use(1);
+    wr(VIRTIO_MMIO_STATUS, 0);
+    bringup(0);
+    header(VIRTIO_BLK_T_IN, 5);
+    TEST_ASSERT(request(r, 3, &st) == 513 && st == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(memcmp(gmem + at2 + DATA, c, 512) == 0);
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK && flushed == s1.st_ino);
+    wr(VIRTIO_MMIO_STATUS, 0);
+    use(0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_DRIVER_OK);
+    gate_hold(0);
+    complete((uint16_t)(u + 1));
+    TEST_ASSERT((uint16_t)(USED->idx - u) == 1 && gmem[STATUS] == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(memcmp(gmem + DATA, a, 512) == 0);
+
+    /* Disk 1's 64 slots taken, a 65th chain left on its ring; a request
+     * disk 0 completes meanwhile does not take that up in its place. */
+    use(1);
+    bringup(0);
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    held_ino = s1.st_ino;
+    gate_hold(1);
+    dn = gate_get(&done);
+    for (int i = 0; i < 65; i++) {
+        offer(0, f, 2);
+        notify();
+    }
+    TEST_ASSERT(gate_wait(&waiting, 1) && USED->idx == 0);
+    use(0);
+    header(VIRTIO_BLK_T_IN, 3);
+    TEST_ASSERT(request(r, 3, &st) == 513 && st == VIRTIO_BLK_S_OK);
+    use(1);
+    gate_hold(0);
+    TEST_ASSERT(gate_wait(&done, dn + 1 + 64));     /* then one callback answers them */
+    complete(65);
+    TEST_ASSERT(USED->idx == 65);
+
+    virtio_block_counts(0, &m0[0], &m0[1], &m0[2], &m0[3]);
+    virtio_block_counts(1, &n1[0], &n1[1], &n1[2], &n1[3]);
+    TEST_ASSERT(m0[0] == n0[0] + 2 && m0[1] == n0[1] + 1 && m0[2] == n0[2] && m0[3] == n0[3]);
+    TEST_ASSERT(n1[0] == 1 && n1[1] == 1 && n1[2] == 66 && n1[3] == 1);
+
+    /* The VM resets with a read of each disk's in its file, both workers
+     * at once: neither answers it, and both serve afterwards. */
+    held_ino = 0;
+    gate_hold(1);
+    dn = gate_get(&done);
+    for (int k = 0; k < 2; k++) {
+        use(k);
+        header(VIRTIO_BLK_T_IN, 3);
+        memset(gmem + at2 + DATA, 0x55, 512);
+        gmem[at2 + STATUS] = 0xEE;
+        offer(0, r, 3);
+        notify();
+    }
+    TEST_ASSERT(gate_wait(&waiting, 2));
+    (void)irqs2();
+    p0 = pulses;
+    virtio_reset_all();
+    TEST_ASSERT(gate_get(&waiting) == 2);
+    gate_hold(0);
+    TEST_ASSERT(gate_wait(&done, dn + 2));
+    for (int k = 0; k < 2; k++) {
+        use(k);
+        u = USED->idx;
+        complete_once();
+        TEST_ASSERT(USED->idx == u && gmem[at2 + STATUS] == 0xEE);
+        TEST_ASSERT(gmem[at2 + DATA] == 0x55 && gmem[at2 + DATA + 511] == 0x55);
+    }
+    TEST_ASSERT(irqs2() == 0 && pulses == p0 && astray == 0);
+    for (int k = 0; k < 2; k++) {
+        use(k);
+        bringup(0);
+        header(VIRTIO_BLK_T_IN, 3);
+        TEST_ASSERT(request(r, 3, &st) == 513 && st == VIRTIO_BLK_S_OK);
+        TEST_ASSERT(memcmp(gmem + at2 + DATA, k ? b : a, 512) == 0);
+    }
+    use(0);
+    /* the first's lock outlives its resets */
+    TEST_ASSERT(flock(fd, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    close(fd2);
+    close(fd3);
 }
 
 int main(void)
@@ -324,6 +582,7 @@ int main(void)
     struct stat sb;
 
     setvbuf(stdout, NULL, _IONBF, 0);       /* FAIL lines survive a crash */
+    alarm(60);                              /* a disk waited for on this thread */
     main_tid = pthread_self();
     TEST_ASSERT(fd >= 0);
     snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
@@ -334,7 +593,7 @@ int main(void)
     TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, "/nonexistent/disk") == -ENOENT);
     TEST_ASSERT(pwrite(fd, disk, sizeof(disk), 0) == (ssize_t)sizeof(disk));
     TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == 0);
-    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 99, .slot = -1 }, path) == -EBUSY);   /* one disk */
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 99, .slot = -1 }, path) == -EBUSY);   /* that file is a disk already */
     TEST_ASSERT(ev_fd >= 0 && ev_cb != NULL && ev_on);     /* a completion source, enabled */
 
     /* Identity, features and config: capacity in sectors, seg_max 32. */
@@ -658,6 +917,7 @@ int main(void)
     header(VIRTIO_BLK_T_FLUSH, 0);
     TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
 
+    two_disks(fd);
     close(fd);
     printf("virtio_block %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

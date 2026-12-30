@@ -41,6 +41,8 @@ DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio
 # the same VM2 with its NIC on the Service VM's vhost-net (same slots)
 # and a socket device, CID 3, on its vhost-vsock (slot 4).
 DM_VHOST = DM.replace("--vnet tap0", "--vnet tap0,vhost --vsock 3").replace("dm2", "dm3")
+# and with two disks, slots 2 and 3; the second is 1 MB larger
+DM_DISKS = DM.replace("--vnet tap0", "--vblk /tmp/vdb.img").replace("dm2", "dm10")
 # RAM to 128 MB in two e820 ranges, the PCI hole up to the
 # vIOAPIC, the console's BARs first in it, the disk's next, the NIC's
 # (a 16 KB BAR4 and the 4 KB MSI-X BAR1 each).
@@ -1095,6 +1097,86 @@ def vm2_net(q, kib=256, tap=True):
     return f"ping 3/3 both ways over virtio-net (00:03.0) and tap0; {kib} KiB each way by nc, md5 {up[1][:8]} / {down[1][:8]}"
 
 
+def two_disks(q, name, intx):
+    """VM2 with two disks, on MSI-X or INTx: both written at once, one's
+    driver unbound and bound while the other works, a reboot."""
+    def ints():
+        text = cmd(q, "cat /proc/interrupts")
+        m = {d: n for (_, d), n in irq_counts(text).items()} if intx else \
+            {d: n for d, (_, n) in msix_counts(text).items()}
+        assert set(m) == VM2_VIRTIO and (msix_counts(text) if intx else irq_counts(text)) == {}, text
+        return m
+
+    def sums(files):
+        out = cmd(q, f"echo 3 > /proc/sys/vm/drop_caches; busybox md5sum {files}", 60)
+        return [l.split()[0] for l in out.splitlines()]
+
+    mount = ("busybox mkdir -p /mnt /b && busybox mount -t ext2 /dev/vda /mnt && "
+             "busybox mount -t ext2 /dev/vdb /b")
+    out = cmd(q, "for d in a:4096 b:5120; do f=/tmp/vd${d%:*}.img; "
+                 "busybox dd if=/dev/zero of=$f bs=1024 count=${d#*:} 2>/dev/null && "
+                 "busybox mke2fs -F $f >/dev/null 2>&1; echo rc=$?; done")
+    assert out.split() == ["rc=0"] * 2, out
+    dm = DM_DISKS.replace("--vcon", "--vcon --virtio-intx") if intx else DM_DISKS
+    t0 = time.monotonic()
+    try:
+        dm_launch(q, name, dm)
+    except TimeoutError:
+        raise AssertionError(cmd(q, "cat /tmp/dm10.log")) from None
+    vm2_shell(q, t0, "[vm2] ")
+    ids = cmd(q, "for d in a b; do cat /sys/block/vd$d/size /sys/block/vd$d/serial; echo; done").split()
+    assert ids == ["8192", "hyper-vblk", "10240", "hyper-vblk1"], ids
+    before = ints()
+    cmd(q, f"{mount} && for d in a b; do busybox dd if=/dev/urandom of=/tmp/f$d bs=1024 count=1024 2>/dev/null; "
+           "echo hyper-disk-$d > /tmp/who$d; done; "
+           "(busybox cp /tmp/fa /tmp/whoa /mnt/ && busybox fsync /mnt/fa) & "
+           "(busybox cp /tmp/fb /tmp/whob /b/ && busybox fsync /b/fb) & wait; busybox sync", 60)
+    want = sums("/tmp/fa /tmp/fb")
+    assert want[0] != want[1] and sums("/mnt/fa /b/fb") == want, want
+    after = ints()
+    assert all(after[d] > before[d] for d in ("virtio1", "virtio2")), (before, after)
+    # disk B's driver unbound and bound, disk A copied and compared meanwhile
+    cmd(q, "( (n=0; while [ ! -e /tmp/stop ]; do busybox cp /tmp/fa /mnt/n && busybox fsync /mnt/n && "
+           "echo 3 > /proc/sys/vm/drop_caches && busybox cmp /tmp/fa /mnt/n || echo bad; n=$((n+1)); "
+           "echo $n; done; echo end) > /tmp/io 2>&1 &)")
+    for _ in range(3):
+        n = len(cmd(q, "cat /tmp/io").split())
+        cmd(q, "busybox umount /b && cd /sys/bus/virtio/drivers/virtio_blk && echo virtio2 > unbind && "
+               "[ ! -e /sys/block/vdb ] && echo virtio2 > bind && cd / && busybox mount -t ext2 /dev/vdb /b && "
+               "busybox cmp /tmp/fb /b/fb", 60)
+        end = time.monotonic() + 60
+        while len(cmd(q, "cat /tmp/io").split()) < n + 2:
+            assert time.monotonic() < end, "disk A stopped with disk B's driver"
+    io = cmd(q, "busybox touch /tmp/stop; while ! busybox grep -q end /tmp/io; do busybox sleep 1; done; cat /tmp/io", 60)
+    assert "bad" not in io and len(io.split()) > 6, io
+    cmd(q, "busybox umount /mnt /b")
+    t1 = time.monotonic()
+    q.send("busybox reboot -f\n")
+    q.wait(rf"\[hv\] {name}: VM2 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
+    vm2_shell(q, t1, "")
+    cmd(q, mount)
+    assert sums("/mnt/fa /b/fb") == want, "the disks after a reboot"
+    cmd(q, "busybox umount /mnt /b")
+    q.send("busybox poweroff -f\n")
+    q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+    q.focus(0)
+    prompt(q)
+    log = cmd(q, "p=$(cat /tmp/dm10.pid); wait $p; echo rc=$?; cat /tmp/dm10.log; "
+                 "for d in a b; do for w in a b; do busybox grep -q hyper-disk-$w /tmp/vd$d.img && echo own $d $w; done; done; true", 30)
+    vd = re.findall(r"^dm: vm2 vd([ab]) reads ([1-9]\d*) writes ([1-9]\d*) flushes ([1-9]\d*) errors 0$", log, re.M)
+    assert log.startswith("rc=0") and [v[0] for v in vd] == ["a", "b"] and \
+        re.findall(r"^own (.*)$", log, re.M) == ["a a", "b b"], log
+    # one file as both disks: refused before VM2 starts, and VM2 is gone
+    twice = dm_says(cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --vblk /tmp/vda.img --vblk /tmp/vda.img; echo rc=$?"))
+    assert "dm: vm2 disk /tmp/vda.img: Device or resource busy" in twice and twice[-1] == "rc=1", twice
+    topology(q, "on")
+    q.focus(0)
+    prompt(q)
+    print(f"VM2 with two disks ({'INTx' if intx else 'MSI-X'}): sizes, serials and data each its own; interrupts "
+          f"{after['virtio1'] - before['virtio1']} and {after['virtio2'] - before['virtio2']}; B's driver unbound 3 "
+          f"times, A did {len(io.split()) - 1} copies; intact after a reboot; one file as both refused", flush=True)
+
+
 def pi_sent():
     """The hypervisor's count of posted-interrupt notifications sent, per pCPU,
     from its memory: with posted interrupts off it prints none."""
@@ -1282,6 +1364,8 @@ def run(log, vmx=False, off=()):
         print(f"SIGKILLed DM: vCPU 2.{blocked_io(sched)[0]} BLOCKED_IO on a CF8/CFC access; --reclaim "
               f"refused with the DM alive, then served it and destroyed VM2: MemFree +{back // 1024} MB",
               flush=True)
+        for intx in (False, True):
+            two_disks(q, name, intx)
         # vhost-net: VM2 again, its NIC on the Service VM's vhost-net. The
         # frames are vhost's, and so are the kicks (the HSM's ioeventfds);
         # the DM only turns each ring's completions into that ring's MSI-X

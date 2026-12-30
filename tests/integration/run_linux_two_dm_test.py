@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Service VM 同时拉起两个 VM（VM2、VM3，各一个 DM）的门禁；镜像与 QEMU 参数同 make test-linux。"""
+"""Service VM 同时拉起两个 VM（VM2、VM3，各一个 DM），以及一个 VM 两块盘的门禁；镜像与 QEMU 参数同 make test-linux。"""
 import argparse
 import re
 import time
@@ -20,6 +20,10 @@ IO = ("( (r=0; while [ ! -e /tmp/stop ]; do head -c 262144 /dev/urandom >/tmp/s 
       "echo 3 >/proc/sys/vm/drop_caches && cmp /tmp/s /mnt/s && [ $(head -c 4096 /dev/hwrng | wc -c) = 4096 ] && "
       "ping -c 1 -W 5 10.0.{0}.1 || echo round $r failed >>/tmp/io.err; r=$((r+1)); echo $r >/tmp/io; done; "
       "echo end >>/tmp/io) >/dev/null 2>&1 &)")
+NET = ("insmod /failover.ko && insmod /net_failover.ko && insmod /virtio_net.ko && ip addr add 10.0.{0}.2/24 dev eth0 && "
+       "ip link set eth0 up && cat /sys/class/net/eth0/address")
+# every device with a queue on an ioeventfd: they fill the eight the HSM has per VM
+TWO_DISKS = "--vcon --vblk /tmp/disk2.img --vblk /tmp/disk3.img --vnet tap2,vhost --vsock 3 --vrnd"
 MSIX = "$(awk '/MSIX/{n+=$2} END{print n+0}' /proc/interrupts)"
 
 
@@ -96,6 +100,91 @@ class TwoDm(Qemu):
         return int((re.findall(r"^\d+$", out, re.M) or [0])[-1])
 
 
+def two_disks(q, done):
+    """VM2 with two disks: both at work at once, one's driver unbound, a
+    reboot, the device model killed; a disk in use refused to anyone else."""
+    q.vm0("head -c 1048576 /dev/urandom >>/tmp/disk3.img && cp /vm2/disk.img /tmp/disk4.img && ln /tmp/disk4.img /tmp/same.img && insmod /vhost_iotlb.ko && "
+          "insmod /vhost.ko && insmod /vhost_net.ko && insmod /vsock.ko && "
+          "insmod /vmw_vsock_virtio_transport_common.ko && insmod /vhost_vsock.ko")
+    size_a, size_b, tail_b = q.vm0("for d in 2 3; do echo $(($(wc -c </tmp/disk$d.img)/512)); done; "
+                                   "tail -c 1048576 /tmp/disk3.img | md5sum").split()[:3]
+    both = "mkdir -p /b && mount -t ext2 /dev/vdb /b"
+
+    def devices():
+        q.focus(2)
+        q.command(f"echo 1 >/proc/sys/kernel/printk; {VM2_DEVICES} && {both}", timeout=60)
+
+    def goes_on(n, what):
+        """disk A's load did two more rounds than `n`"""
+        end = time.monotonic() + 60
+        while q.rounds(2) < n + 2:
+            assert time.monotonic() < end, f"disk A stopped {what}: {hv_sched(q)}"
+
+    def files():
+        """The files' sums past the page cache, disk A's then disk B's."""
+        q.focus(2)
+        out = q.command("echo 3 >/proc/sys/vm/drop_caches; md5sum /mnt/f /b/f /tmp/fa /tmp/fb 2>/dev/null; true", 60)
+        return [l.split()[0] for l in out.splitlines() if re.match(r"[0-9a-f]{32} ", l)]
+
+    q.launch(2, TWO_DISKS)
+    devices()
+    ids = q.command("for d in a b; do cat /sys/block/vd$d/size /sys/block/vd$d/serial; echo; done; "
+                    "cat /mnt/who /b/who; tail -c 1048576 /dev/vdb | md5sum").split()
+    assert ids[:-1] == [size_a, "hyper-vblk", size_b, "hyper-vblk1", "hyper-disk-2", "hyper-disk-3", tail_b] and \
+        int(size_b) == int(size_a) + 2048, (ids, size_a, size_b, tail_b)
+    q.vm0("ip link set tap2 up && ip addr add 10.0.2.1/24 dev tap2")
+    q.focus(2)
+    q.command(NET.format(2))
+    done("VM2 with two disks, vhost-net, vhost-vsock and hwrng: each disk its own size, serial and data")
+
+    # both written at once, each its own data
+    q.command("for d in a b; do head -c 1048576 /dev/urandom >/tmp/f$d; done; "
+              "(cp /tmp/fa /mnt/f && fsync /mnt/f) & (cp /tmp/fb /b/f && fsync /b/f) & wait", 60)
+    sums = files()
+    assert len(sums) == 4 and sums[0] == sums[2] != sums[1] == sums[3], sums
+    # disk B's driver unbound and bound while disk A works
+    q.command(IO.replace("{0}", "2"))
+    for _ in range(3):
+        n = q.rounds(2)
+        q.command(f"umount /b && v=$(basename $(readlink -f /sys/block/vdb/device)) && echo $v >/sys/bus/virtio/drivers/virtio_blk/unbind && "
+                  "[ ! -e /dev/vdb ] && echo $v >/sys/bus/virtio/drivers/virtio_blk/bind && "
+                  f"{both} && cmp /tmp/fb /b/f", 60)
+        goes_on(n, "with disk B's driver")
+    # another device model is refused A, and any disk twice; both go on
+    q.refused("--vblk /tmp/disk2.img", "disk /tmp/disk2.img")
+    q.refused("--vblk /tmp/disk4.img --vblk /tmp/disk3.img", "disk /tmp/disk3.img")
+    q.refused("--vblk /tmp/disk4.img --vblk /tmp/same.img", "disk /tmp/same.img")
+    out = q.vm0(f"{q.dm(3, '--vblk /tmp/disk4.img ' * 3)}; echo rc=$?")
+    assert "/tmp/disk4.img: a VM takes 2 disks at most" in out and "usage: hyper-dm" in out and "\nrc=2\n" in out and q.states() == [2, 0], out
+    goes_on(q.rounds(2), "by a refused device model")
+    q.command("touch /tmp/stop; while ! grep -q end /tmp/io; do sleep 0.5; done", 60)
+    assert q.rounds(2) and files() == sums, "the disks after the refusals"
+    q.command("umount /mnt /b")
+    done("both disks at once, B's driver unbound 3 times under A's load, a disk in use refused, a third too")
+
+    q.booted(2, q.reboot(2))
+    devices()
+    assert files() == sums[:2], "the disks after a reboot"
+    q.command("umount /mnt /b")
+    assert q.ended(2, sig="KILL") == [137] and q.states() == [2, 0], "VM2 outlives its device model"
+    out = q.vm0("/hyper-dm --vmid 2 --reclaim; echo rc=$?")
+    assert "\nrc=0\n" in out and q.states() == [0, 0], out
+    q.vm0("dmesg -c >/dev/null")
+    q.launch(2, TWO_DISKS)              # the dead one's locks went with it
+    devices()
+    assert files() == sums[:2], "the disks after the device model's death"
+    q.command("for d in /mnt /b; do cp $d/f $d/g && fsync $d/g && umount $d; done")
+    q.send("poweroff -f\n")
+    assert q.ended(2) == [0] and q.states() == [0, 0], "VM2 powered off"
+    log = q.vm0("cat /tmp/dm2.log")
+    for d in "ab":
+        assert re.search(rf"^dm: vm2 vd{d} reads [1-9]\d* writes [1-9]\d* flushes [1-9]\d* errors 0$", log, re.M), log
+    assert re.search(r"^dm: vm2 blk notify io_req 0 ioeventfd [1-9]\d* irqfd [1-9]\d*$", log, re.M), log
+    fds = q.vm0("dmesg | grep 'hsm: vm2 ioeventfd '; true")
+    assert len(re.findall(r"ioeventfd 0x", fds)) == 8, f"not the HSM's 8 ioeventfds: {fds}"
+    done("both disks intact over a reboot and a killed device model, all 8 ioeventfds taken")
+
+
 def run(log):
     q = TwoDm(log)
     q.beats, t0 = {}, time.monotonic()
@@ -126,10 +215,8 @@ def run(log):
         for vm in (2, 3):
             q.vm0(f"ip link set tap{vm} up && ip addr add 10.0.{vm}.1/24 dev tap{vm}")
             q.focus(vm)
-            mac = q.command(f"echo 1 >/proc/sys/kernel/printk; {VM2_DEVICES} && echo hyper-disk-{vm} >/mnt/who && "
-                            "insmod /failover.ko && insmod /net_failover.ko && insmod /virtio_net.ko && "
-                            f"ip addr add 10.0.{vm}.2/24 dev eth0 && ip link set eth0 up && "
-                            "cat /sys/class/net/eth0/address", timeout=60).split()[-1]
+            mac = q.command(f"echo 1 >/proc/sys/kernel/printk; {VM2_DEVICES} && echo hyper-disk-{vm} >/mnt/who && " +
+                            NET.format(vm), timeout=60).split()[-1]
             assert mac == f"52:54:00:12:34:0{vm}", f"VM{vm}'s MAC {mac}"
             q.command(IO.replace("{0}", str(vm)))
         first, end = {vm: q.rounds(vm) for vm in (2, 3)}, time.monotonic() + 120
@@ -172,6 +259,9 @@ def run(log):
         assert q.ended(2, 3, sig="TERM") == [0, 0] and q.states() == [0, 0], "both ended at once"
         assert (q.huge(), q.pages()) == (huge0, pages0), "2 MB pages and table pages back"
         done("VM1 rebooted under both; both device models stopped at once, everything back")
+
+        two_disks(q, done)
+        assert (q.huge(), q.pages()) == (huge0, pages0), "2 MB pages and table pages back"
 
         q.launch(2, RT)
         q.refused("--cpu_affinity 3,2", "affinity 3,2")

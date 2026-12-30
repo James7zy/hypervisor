@@ -791,6 +791,20 @@ static void msix(void)
     use_msix(0);
 }
 
+/* Every device main.c can give an x86 VM: the console, two disks, the NIC,
+ * vsock, rng, input, I2C and GPIO. Seven are on the bus by now. */
+static void every_device(void)
+{
+    static struct virtio_vq_info vq[3][2];
+    static struct virtio_base b[3];
+
+    for (int i = 0; i < 3; i++) {
+        virtio_linkup(&b[i], &ops, NULL, NULL, vq[i]);
+        TEST_ASSERT(virtio_attach(&b[i], VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 20 + i }) ==
+                    (i < 2 ? 0 : -EINVAL));
+    }
+}
+
 int main(void)
 {
     struct virtio_ops big = ops;
@@ -823,6 +837,7 @@ int main(void)
     eventfds();
     kick_fds();
     msix();
+    every_device();
     printf("virtio_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

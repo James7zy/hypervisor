@@ -141,12 +141,13 @@ struct dev {
     uint32_t sel;
     struct gq q[2];
 };
-enum { RND, CON, BLK, GPIO, I2C, INPUT, NET, NDEV };
+enum { RND, CON, BLK, GPIO, I2C, INPUT, NET, BLK2, NDEV };
 static struct dev devs[NDEV] = {
     [RND] = { "rnd", 0x0a000000, 1, 64 },   [CON] = { "console", 0x0a000200, 2, 64 },
     [BLK] = { "blk", 0x0a000400, 1, 64 },   [GPIO] = { "gpio", 0x0a000600, 2, 64 },
     [I2C] = { "i2c", 0x0a000800, 1, 64 },   [INPUT] = { "input", 0x0a000a00, 2, 64 },
     [NET] = { "net", 0x0a000c00, 2, 256 },
+    [BLK2] = { "blk2", 0x0a000e00, 1, 64 },
 };
 #define PL031_IPA 0x0a001000ULL
 
@@ -386,7 +387,7 @@ static void worker_idle(void)
  * whose reads fill the buffer, an evdev and a tap that take anything. */
 #define CHIP 900
 #define I2CBUS 901
-static int gp[2], inp[2], tap[2], blkevfd = -1, i2cevfd = -1;
+static int gp[2], inp[2], tap[2], blkevfd = -1, blk2evfd = -1, i2cevfd = -1;
 
 int __real_ioctl(int fd, unsigned long req, ...);
 int __wrap_ioctl(int fd, unsigned long req, ...)
@@ -591,7 +592,8 @@ static int shape(int dev, int q, struct seg *s)
     case CON:
         s[n++] = SEG(1 + rn(64), q == 0 ? W : 0);
         break;
-    case BLK: {
+    case BLK:
+    case BLK2: {
         static const uint32_t type[] = { VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT, VIRTIO_BLK_T_FLUSH,
                                          VIRTIO_BLK_T_GET_ID, 77 };
         struct virtio_blk_outhdr h = { .type = type[rn(5)],
@@ -838,7 +840,8 @@ static void host_step(int dev)
     racy = one_in(2);
     switch (dev) {
     case BLK:
-        run_src(blkevfd);
+    case BLK2:
+        run_src(dev == BLK ? blkevfd : blk2evfd);
         break;
     case I2C:
         run_src(i2cevfd);
@@ -940,14 +943,15 @@ static int probe(int dev)
         good(dev, 0, s, 1);
         return used(d, 1)->idx == 1 && used(d, 0)->idx == 1 && used(d, 0)->ring[0].len == 4 &&
                memcmp(last(d, 0, 1), "ping", 4) == 0;
-    case BLK: {
+    case BLK:
+    case BLK2: {
         struct virtio_blk_outhdr h = { .type = VIRTIO_BLK_T_IN };
         s[0] = SEG(16, 0);
         hdr(&s[0], &h, sizeof(h));
         s[1] = SEG(512, W);
         s[2] = SEG(1, W);
         good(dev, 0, s, 3);
-        run_src(blkevfd);
+        run_src(dev == BLK ? blkevfd : blk2evfd);
         return used(d, 0)->idx == 1 && used(d, 0)->ring[0].len == 513 && *last(d, 0, 1) == 0;
     }
     case GPIO: {
@@ -1046,6 +1050,13 @@ static void init(void)
     TEST_ASSERT(virtio_input_init(NULL, &w, inp[0], "dmfuzz") == 0);
     w.ipa = devs[NET].ipa, w.irq = 46;
     TEST_ASSERT(virtio_net_init(&(struct vmctx){ .vmid = 2 }, &w, tap[0], -1) == 0);
+    int disk2 = memfd_create("dmfuzz-disk2", MFD_CLOEXEC);
+    TEST_ASSERT(disk2 >= 0 && ftruncate(disk2, 64 * 512) == 0);
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", disk2);
+    w.ipa = devs[BLK2].ipa, w.irq = 47;
+    TEST_ASSERT(virtio_block_init(NULL, &w, path) == 0);
+    blk2evfd = src[nsrc - 1].fd;
+    close(disk2);
     TEST_ASSERT(pl031_init(PL031_IPA) == 0);
     TEST_ASSERT(vrtc_init() == 0);
     close(disk);
