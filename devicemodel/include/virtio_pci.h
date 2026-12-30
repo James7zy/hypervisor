@@ -24,7 +24,7 @@
 #define VIRTIO_PCI_BAR_SIZE     0x4000U
 #define VIRTIO_PCI_NOTIFY_MULT  4U          /* queue n notifies at NOTIFY + 4n */
 #define VIRTIO_PCI_MAX_QUEUES   8
-#define VIRTIO_PCI_MAX_DEVS     8
+#define VIRTIO_PCI_MAX_DEVS     9           /* one of each main.c has, and a second disk */
 #define VIRTIO_PCI_MSIX_BAR     1           /* ACRN virtio_intr_init's */
 
 struct virtio_pci_dev {

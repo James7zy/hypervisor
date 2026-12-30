@@ -450,7 +450,7 @@ int main(void)
     /* The file never grew, whatever the guest asked. */
     TEST_ASSERT(fstat(fd, &sb) == 0 && sb.st_size == (off_t)sizeof(disk));
     unsigned long long rdn, wrn, fl, err;
-    virtio_block_counts(&rdn, &wrn, &fl, &err);
+    virtio_block_counts(0, &rdn, &wrn, &fl, &err);
     TEST_ASSERT(rdn == 2 && wrn == 1 && fl == 4 && err == 15);   /* the empty read is not counted */
 
     /* The notify hands the request over and returns: a read held at the
@@ -529,7 +529,7 @@ int main(void)
         unsigned long long rd0, wr0, fl0, err0, fl1, err1;
         int dn;
 
-        virtio_block_counts(&rd0, &wr0, &fl0, &err0);
+        virtio_block_counts(0, &rd0, &wr0, &fl0, &err0);
         u = USED->idx;
         header(VIRTIO_BLK_T_FLUSH, 0);
         gate_hold(1);
@@ -553,7 +553,7 @@ int main(void)
                     USED->ring[(u + 64) % QS].len == 513 && gmem[STATUS + 1] == VIRTIO_BLK_S_OK);
         unsigned long long rd1;
 
-        virtio_block_counts(&rd1, &wr0, &fl1, &err1);
+        virtio_block_counts(0, &rd1, &wr0, &fl1, &err1);
         TEST_ASSERT(fl1 == fl0 + 64 && rd1 == rd0 + 1 && err1 == err0);
     }
 

@@ -78,7 +78,7 @@ static int usage(void)
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --reclaim    (destroys VM N, its device model gone)\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK]... [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]]" VIRTIO_INTX_USAGE
                     " [--cpu_affinity PCPU,PCPU... [--tee] [--rtvm [--pmu] [--pt DEV [--pt DEV]]]]\n");
@@ -97,7 +97,9 @@ int main(int argc, char **argv)
 
     int test_dev = 0, vcon = 0, vrnd = 0, vusb = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     int reclaim = 0;
-    const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
+    const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vnet = NULL;
+    const char *vblk[VIRTIO_BLOCK_MAX];
+    unsigned int nvblk = 0;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL, *vsock = NULL;
     int rtvm = 0, pmu = 0, tee = 0;
@@ -138,8 +140,14 @@ int main(int argc, char **argv)
             ramdisk = argv[++i];
         else if (i + 1 < argc && strcmp(argv[i], "--bootargs") == 0 && !bootargs)
             bootargs = argv[++i];
-        else if (i + 1 < argc && strcmp(argv[i], "--vblk") == 0 && !vblk)
-            vblk = argv[++i];       /* a disk for the VM we launch */
+        else if (i + 1 < argc && strcmp(argv[i], "--vblk") == 0) {
+            if (nvblk == VIRTIO_BLOCK_MAX) {
+                fprintf(stderr, "dm: --vblk %s: a VM takes %u disks at most\n", argv[i + 1],
+                        VIRTIO_BLOCK_MAX);
+                return usage();
+            }
+            vblk[nvblk++] = argv[++i];      /* a disk for the VM we launch: vda, vdb */
+        }
         else if (i + 1 < argc && strcmp(argv[i], "--vnet") == 0 && !vnet)
             vnet = argv[++i];       /* a NIC on this tap */
         else if (i + 1 < argc && strcmp(argv[i], "--vsock") == 0 && !vsock)
@@ -176,7 +184,7 @@ int main(int argc, char **argv)
     vusb |= tablet != NULL || nusbpt > 0;
     /* Booting is a mode of its own: no devices, no launch test. Only a VM
      * we boot gets an affinity. */
-    if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
+    if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || nvblk != 0 ||
                             vnet != NULL || vsock != NULL || vrnd || vusb || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
@@ -202,7 +210,7 @@ int main(int argc, char **argv)
      * have to keep the function's slot free for any other (on arm64 the
      * hypervisor's ECAM window would hide our bus); and the arm64 tree
      * describes a PCI function only, not a platform device. */
-    const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
+    const char *emulated = vcon ? "--vcon" : nvblk ? "--vblk" : vnet ? "--vnet" :
                            vsock ? "--vsock" : vrnd ? "--vrnd" : vusb ? "--vusb" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
                            vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
     if (rtvm && emulated != NULL) {
@@ -280,9 +288,9 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-        /* In this order: console, disk, NIC, entropy, input, I2C, GPIO
-         * (arm64: lines 97-103 and virtio0-6 when all are given; x86: PCI
-         * slots from 1). */
+        /* In this order: console, disks, NIC, vsock, entropy, input, I2C,
+         * GPIO (arm64: lines 97-105 and virtio0-8 when all are given; x86:
+         * PCI slots from 1). */
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
@@ -322,13 +330,13 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        if (vblk != NULL) {
+        for (unsigned int k = 0; k < nvblk; k++) {
             rc = next_where(&ctx, &w);
 #ifdef GUEST_VIRTIO_BASE
             w.eventfds = 1;             /* a vCPU's notify no longer waits for the file */
 #endif
-            if (rc == 0 && (rc = virtio_block_init(&ctx, &w, vblk)) != 0)
-                fprintf(stderr, "dm: vm%ld disk %s: %s\n", vmid, vblk, strerror(-rc));
+            if (rc == 0 && (rc = virtio_block_init(&ctx, &w, vblk[k])) != 0)
+                fprintf(stderr, "dm: vm%ld disk %s: %s\n", vmid, vblk[k], strerror(-rc));
             else if (rc != 0)
                 fprintf(stderr, "dm: vm%ld disk: no free line\n", vmid);
             if (rc != 0) {
@@ -514,7 +522,7 @@ int main(int argc, char **argv)
                 printf("dm: vm%ld usb %s on port %d%s\n", vmid, usbpt[k], port, u->absent ? ", absent" : "");
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||
+        int devices = vcon || nvblk != 0 || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||
                       vgpio != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
@@ -526,20 +534,22 @@ int main(int argc, char **argv)
                 printf(" dropped %llu", dropped);
             printf("\n");
         }
-        if (vblk != NULL) {
+        for (unsigned int k = 0; k < nvblk; k++) {
             unsigned long long rd, wr, fl, err;
 
-            virtio_block_counts(&rd, &wr, &fl, &err);
-            printf("dm: vm%ld vda reads %llu writes %llu flushes %llu errors %llu\n", vmid,
-                   rd, wr, fl, err);
+            virtio_block_counts(k, &rd, &wr, &fl, &err);
+            printf("dm: vm%ld vd%c reads %llu writes %llu flushes %llu errors %llu\n", vmid,
+                   (int)('a' + k), rd, wr, fl, err);
+        }
 #ifdef GUEST_VIRTIO_BASE
+        if (nvblk != 0) {
             unsigned long long io, kicks, irqfds;
 
             virtio_mmio_eventfd_counts(VIRTIO_ID_BLOCK, &io, &kicks, &irqfds);
             printf("dm: vm%ld blk notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
-#endif
         }
+#endif
         if (vnet != NULL) {
             unsigned long long tx, rx, dropped;
 
