@@ -7,8 +7,11 @@
  * device-writable buffers are filled from an entropy source. */
 #include "virtio.h"
 
+/* The DM's entropy source, /dev/urandom, once the kernel's generator is
+ * seeded; waits until it is. The fd, or a negative errno (-EINTR: a signal). */
+int virtio_rnd_open(void);
 /* Register the device on this arch's transport at `w` (virtio_attach),
- * filling buffers from `fd` (the DM passes /dev/urandom). 0, or a
+ * filling buffers from `fd` (which must not block). 0, or a
  * negative errno. */
 int virtio_rnd_init(struct vmctx *ctx, const struct virtio_where *w, int fd);
 /* Bytes given to the guest; chains refused for a device-readable buffer. */

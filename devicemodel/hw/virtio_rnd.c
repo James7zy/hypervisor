@@ -33,10 +33,11 @@
  * upstream commit 14d244b99 (VBS-U path). Modified for this project:
  *  - registered through virtio_attach() on whichever transport the arch
  *    links (virtio-mmio or virtio-pci), not as a PCI vdev type;
- *  - the caller opens the entropy source (the DM opens /dev/urandom) and
- *    passes the fd: upstream opened /dev/random itself;
+ *  - the caller opens the entropy source and passes the fd (the DM's is
+ *    virtio_rnd_open()'s): upstream opened /dev/random itself;
  *  - requests are served inline in qnotify, which runs on the DM's io_req
- *    loop: no rx thread, mutexes or VBS-K. /dev/urandom does not block;
+ *    loop: no rx thread, mutexes or VBS-K. /dev/urandom does not block
+ *    once the kernel's generator is seeded: virtio_rnd_open() waits;
  *  - a chain may have several descriptors, filled with one readv();
  *    upstream took one and passed no flags to vq_getchain;
  *  - the guest is untrusted: a chain with a device-readable descriptor
@@ -53,8 +54,10 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <sys/random.h>
 #include <linux/virtio_ids.h>
 
 #include "virtio.h"
@@ -118,6 +121,27 @@ virtio_rnd_notify(void *base, struct virtio_vq_info *vq)
 static struct virtio_ops virtio_rnd_ops = {
 	.name = "virtio_rnd", .nvq = 1, .qnotify = virtio_rnd_notify,
 };
+
+/*
+ * Before the guest runs, so never on the DM's loop: until this kernel's
+ * generator is seeded a read of /dev/urandom takes seconds, then may
+ * give weak numbers. Seeded once, it stays so.
+ */
+int
+virtio_rnd_open(void)
+{
+	char b;
+	int fd;
+
+	if (getrandom(&b, 1, GRND_NONBLOCK) < 0) {
+		if (errno == EAGAIN)
+			fprintf(stderr, "virtio_rnd: waiting for the kernel's random number generator\n");
+		if (getrandom(&b, 1, 0) < 0)
+			return -errno;		/* EINTR: the DM is told to stop */
+	}
+	fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	return fd < 0 ? -errno : fd;
+}
 
 int
 virtio_rnd_init(struct vmctx *ctx, const struct virtio_where *w, int fd)

@@ -390,9 +390,9 @@ int main(int argc, char **argv)
             printf("dm: vm%ld vsock cid %llu on vhost-vsock\n", vmid, cid);
         }
         if (vrnd) {
-            int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+            int fd = virtio_rnd_open();
 
-            rc = fd < 0 ? -errno : next_where(&ctx, &w);
+            rc = fd < 0 ? fd : next_where(&ctx, &w);
             /* its notifications and interrupts through the HSM's
              * ioeventfd and irqfd. */
             w.eventfds = 1;
