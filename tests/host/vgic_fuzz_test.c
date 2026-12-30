@@ -1641,6 +1641,32 @@ static void case_pmu_wakes(void)
     FZ(v->state == VCPU_RUNNABLE && "a PMU overflow that found no slot woke its vCPU");
 }
 
+/* Every flush: the SGIs and PPIs it takes are those the rule names, asked
+ * one by one, as it was before the flush took all 32 at once. */
+static bool old_enabled(const struct vm *m, u32 vcpu, u32 intid)
+{
+    const struct vgicv3_redist *r = &m->arch.vgicr[vcpu];
+    u32 bit = 1U << (intid % 32U);
+
+    if ((m->arch.vgicd.ctlr & 0x3U) == 0U)
+        return false;
+    return (r->isenabler0 & bit) != 0U && (r->igroupr0 & bit) != 0U;
+}
+
+static u64 n_mask, n_off;
+u32 __real_vgic_sgi_take(struct vcpu *v, u32 enabled);
+u32 __wrap_vgic_sgi_take(struct vcpu *v, u32 enabled)
+{
+    u32 old = 0;
+
+    for (u32 i = 0; i < 32U; i++)
+        old |= (u32)old_enabled(v->owner, v->vcpu_idx, i) << i;
+    FZ(enabled == old);
+    n_mask += old != 0U ? 1U : 0U;
+    n_off += (v->owner->arch.vgicd.ctlr & 0x3U) == 0U ? 1U : 0U;
+    return __real_vgic_sgi_take(v, enabled);
+}
+
 int main(void)
 {
     const char *s = getenv("VGICFUZZ_SEED"), *n = getenv("VGICFUZZ_STEPS"),
@@ -1675,7 +1701,7 @@ int main(void)
            (unsigned long long)n_ack, (unsigned long long)n_lost_chk,
            (unsigned long long)n_maint, (unsigned long long)n_kick);
     TEST_ASSERT(bad == 0U);
-    TEST_ASSERT(n_ack > 0U && n_lost_chk > 0U);
+    TEST_ASSERT(n_ack > 0U && n_lost_chk > 0U && n_mask > 0U && n_off > 0U);
     printf("vgic_fuzz_test: %d run, %d failed\n", tests_run, tests_failed);
     return tests_failed != 0;
 }

@@ -1080,7 +1080,7 @@ $(BUILD_DIR)/host/vgic_fuzz_test: tests/host/vgic_fuzz_test.c $(VGIC_FUZZ_SRCS) 
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
-	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vgic_fuzz_test.c $(VGIC_FUZZ_SRCS)
+	    -DCONFIG_NR_VMS=2 -Wl,--wrap=vgic_sgi_take -o $@ tests/host/vgic_fuzz_test.c $(VGIC_FUZZ_SRCS)
 
 # Real threads, one per pCPU, under ThreadSanitizer (it does not mix with
 # ASan); run with ASLR off, which this TSan needs on 6.x kernels.

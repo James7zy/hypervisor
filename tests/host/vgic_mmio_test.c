@@ -593,6 +593,37 @@ static void owner_races(void)
 static u32 hw_acted;
 static void hw_act(u32 intid) { hw_acted = intid; }
 
+/* The rule before a flush took all 32 at once; vgicv3_irq_enabled may use what is tested. */
+static bool old_enabled(const struct vm *m, u32 vcpu, u32 intid)
+{
+    const struct vgicv3_redist *r = &m->arch.vgicr[vcpu];
+    u32 bit = 1U << (intid % 32U);
+
+    if ((m->arch.vgicd.ctlr & 0x3U) == 0U)
+        return false;
+    return (r->isenabler0 & bit) != 0U && (r->igroupr0 & bit) != 0U;
+}
+
+static void priv_mask(void)
+{
+    u32 ctlrs = 0, wrong = 0;
+
+    for (u32 n = 0; n < 4000U; n++) {
+        u32 m = (u32)(rnd() % (u64)NR_VMS), c = (u32)(rnd() % (u64)VCPUS_PER_VM), old = 0, one = 0;
+
+        vm[m].arch.vgicd.ctlr = (u32)rnd();
+        vm[m].arch.vgicr[c].isenabler0 = (u32)rnd();
+        vm[m].arch.vgicr[c].igroupr0 = (u32)rnd();
+        ctlrs |= 1U << (vm[m].arch.vgicd.ctlr & 3U);
+        for (u32 i = 0; i < 32U; i++) {
+            old |= (u32)old_enabled(&vm[m], c, i) << i;
+            one |= (u32)vgicv3_irq_enabled(m, c, i) << i;
+        }
+        wrong += (vgicv3_priv_enabled(&vm[m], c) != old || one != old) ? 1U : 0U;
+    }
+    TEST_ASSERT(wrong == 0U && ctlrs == 0xFU);    /* EnableGrp0, 1: all four */
+}
+
 int main(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
@@ -714,6 +745,7 @@ int main(void)
     }
     TEST_ASSERT(bad == 0U && calls > 100000U && kicks > 100U && wakes > 10U);
     TEST_ASSERT(vt_masks[0] != 0U && vt_masks[1] != 0U && vt_deact != 0U);   /* every bit-27 write reached */
+    priv_mask();
 
     printf("vgic_mmio %s (%d assertions, %u checked calls)\n", tests_failed ? "FAIL" : "PASS",
            tests_run, calls);
