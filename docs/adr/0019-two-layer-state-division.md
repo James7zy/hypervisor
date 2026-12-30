@@ -151,7 +151,8 @@ flowchart TB
     为了 ASID / VMID 标签优化去掉每次切换的 TLBI 时，必须补上 KVM 的 EPD 序列。
   - `AMAIR_EL1`、`AFSR0/1_EL1`、~~`CSSELR_EL1`~~ 未保存（`CSSELR_EL1` 已于 2026-12-13 由
     [CSSELR 切换](../superpowers/specs/2026-12-13-arm-switch-csselr.md) 补上）。触发 = 首个消费者（Linux 的 CSSELR 只在
-    cacheinfo 初始化时写，读 CCSIDR 前现写现用）。
+    cacheinfo 初始化时写，读 CCSIDR 前现写现用）。2026-12-30 补：RK3588 的 A55 r2p0、A76 r4p0 上，前三个寄存器写什么
+    都读回 0，不泄漏（[板上实测](../superpowers/specs/2026-12-30-el1-switch-test.md)）；其他核没有测，缺口仍在。
   - ~~`ICC_RPR_EL1` 的 TC trap 仍返回常量 0，不代表真实 running priority。触发 = 首个依赖
     RPR 值作逻辑判断的 guest；本轮 active IRQ 测试直接验证 IAR 投递，不借此 stub 判断 AP。~~
     （2026-12-11 已由 [RPR/CTLR 真值](../superpowers/specs/2026-12-11-arm-vgic-rpr-ctlr.md) 补上）
