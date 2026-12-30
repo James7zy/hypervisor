@@ -110,14 +110,14 @@ void el2_irq_handler(void);
 
 /* ---- the machine ------------------------------------------------------- */
 enum { R_NONE, R_CNTPCT, R_CNTFRQ, R_CNTV_CTL, R_CNTV_CVAL, R_CNTHP_CTL, R_CNTHP_CVAL, R_HCR,
-       R_TPIDR, R_VMPIDR, R_VTTBR, R_ICH_HCR, R_ICH_VMCR, R_LR0, R_LR1, R_LR2, R_LR3, R_VTR, R_DFR0, R_PMCR, R_CNTP_CTL,
-       R_CNTP_CVAL };
+       R_PFR0, R_VMPIDR, R_VTTBR, R_ICH_HCR, R_ICH_VMCR, R_LR0, R_LR1, R_LR2, R_LR3, R_VTR, R_DFR0, R_PMCR, R_CNTP_CTL,
+       R_CNTP_CVAL, R_CNTVOFF };
 #define R_MAX 160U
 static const char *sr_name[R_MAX] = {
     "", "CNTPCT_EL0", "CNTFRQ_EL0", "CNTV_CTL_EL0", "CNTV_CVAL_EL0", "CNTHP_CTL_EL2",
-    "CNTHP_CVAL_EL2", "HCR_EL2", "TPIDR_EL1", "VMPIDR_EL2", "VTTBR_EL2", "ICH_HCR_EL2",
+    "CNTHP_CVAL_EL2", "HCR_EL2", "ID_AA64PFR0_EL1", "VMPIDR_EL2", "VTTBR_EL2", "ICH_HCR_EL2",
     "ICH_VMCR_EL2", "ICH_LR0_EL2", "ICH_LR1_EL2", "ICH_LR2_EL2", "ICH_LR3_EL2", "ICH_VTR_EL2",
-    "ID_AA64DFR0_EL1", "PMCR_EL0", "CNTP_CTL_EL0", "CNTP_CVAL_EL0",
+    "ID_AA64DFR0_EL1", "PMCR_EL0", "CNTP_CTL_EL0", "CNTP_CVAL_EL0", "CNTVOFF_EL2",
 };
 static struct hw {
     u64 sr[R_MAX];
@@ -205,6 +205,7 @@ static bool hush;                           /* no yield: see stage2_gpa2hpa */
 /* ---- the model --------------------------------------------------------- */
 static struct mv {
     u64 tok, gpr;           /* what its guest last left in its registers */
+    u64 vcval, pcval, pctl; /* and in its timers */
     u32 owed;               /* SGIs sent to it and not taken: bits 0-15 */
     u32 ev, fly;            /* events that may change its power state */
     u32 busy;
@@ -1080,7 +1081,7 @@ void cpu_arch_sched_dump(u32 p) { (void)p; }
 /* ---- the hooks around the product's own (ld --wrap) --------------------- */
 static void owns(const struct vcpu *v, const char *w)
 {
-    CK(5, hw[me].res == v && mv[SV(v)].loaded && R(me, TPIDR) == mv[SV(v)].tok,
+    CK(5, hw[me].res == v && mv[SV(v)].loaded && hw[me].fp.q[3] == mv[SV(v)].tok,
        "%s " VN " the registers of a guest that is gone, not its own", w, VA(v));
     CK(6, bound_to(v) == me, "%s " VN ", bound to pCPU%u by now", w, VA(v), bound_to(v));
     CK(4, !quiesced(v->owner), "%s " VN " after its VM's pause was confirmed", w, VA(v));
@@ -1277,13 +1278,45 @@ static void enter_list(const struct vcpu *v)
     if (lines == 3U)
         COV(C_FULL);
 }
+/* The EL1 registers a guest writes untrapped and a switch must carry over (SP_EL1
+ * is in the entry code's frame), listed here by themselves, not from el1_save and
+ * el1_restore. Known not to be switched: AMAIR_EL1, AFSR0_EL1, AFSR1_EL1 (ADR-0019), and
+ * ICC_SRE_EL1, whose SRE bit cannot be cleared on a GIC with system registers only. */
+static const char *const el1_name[] = {
+    "SCTLR_EL1", "TTBR0_EL1", "TTBR1_EL1", "TCR_EL1", "MAIR_EL1", "VBAR_EL1", "CPACR_EL1", "TPIDR_EL1",
+    "TPIDRRO_EL0", "TPIDR_EL0", "CONTEXTIDR_EL1", "ESR_EL1", "FAR_EL1", "SP_EL0", "ELR_EL1", "SPSR_EL1",
+    "PAR_EL1", "CNTKCTL_EL1", "CSSELR_EL1", "S3_4_C12_C1_1",      /* VDISR_EL2: the guest's DISR_EL1 */
+};
+#define NEL1 (sizeof(el1_name) / sizeof(el1_name[0]))
+_Static_assert(NEL1 == sizeof(struct el1_state) / 8U + 1U, "a register the switch has and this list has not");
+static u64 *el1_reg(u32 i)
+{
+    static u32 slot[NEL1];
+
+    return &hw[me].sr[sr_id(el1_name[i], &slot[i])];
+}
+static u64 el1_val(u64 tok, u32 i) { return tok == 0U ? 0U : tok | (i + 1ULL) << 48; }
+static void enter_regs(const struct vcpu *v)
+{
+    static u32 mdcr;
+    const struct mv *k = &mv[SV(v)];
+
+    for (u32 i = 0; i < NEL1; i++)
+        CK(15, *el1_reg(i) == el1_val(k->tok, i), VN " enters with %s not its own", VA(v), el1_name[i]);
+    CK(15, hw[me].fp.q[3] == k->tok, VN " enters with FP registers not its own", VA(v));
+    CK(15, R(me, CNTV_CVAL) == k->vcval && (k->tok != 0U || R(me, CNTV_CTL) == 2U),
+       VN " enters with a CNTV not its own", VA(v));
+    CK(15, R(me, CNTVOFF) == 0U, VN " enters with a CNTVOFF_EL2 nobody set", VA(v));
+    CK(15, R(me, CNTP_CVAL) == k->pcval && R(me, CNTP_CTL) == k->pctl, VN " enters with a CNTP not its own", VA(v));
+    CK(15, ((life_sr_read("MDCR_EL2", &mdcr) & MDCR_EL2_TPM) == 0U) == vm_arch_pmu(v->owner),
+       VN " enters with the PMU trapped as for another VM", VA(v));
+}
 static void enter(struct vcpu *v)
 {
     struct mv *k = &mv[SV(v)];
 
     CK(14, hw[me].res == v && percpu[me].cur_vcpu == v, "enters " VN " on another's registers", VA(v));
-    CK(15, R(me, TPIDR) == k->tok && hw[me].fp.q[3] == k->tok,
-       VN " enters with EL1 or FP registers not its own", VA(v));
+    enter_regs(v);
     CK(16, v->regs.x[5] == k->gpr, VN " enters with general registers not its own", VA(v));
     CK(16, R(me, VTTBR) == v->owner->config->arch.vmid && R(me, VMPIDR) == v->vcpu_idx,
        VN " enters as another vCPU", VA(v));
@@ -1305,13 +1338,18 @@ static void enter(struct vcpu *v)
 }
 static void mark(struct vcpu *v)            /* its registers change */
 {
-    hw[me].fp.q[3] = R(me, TPIDR) = mv[SV(v)].tok = ++uniq;
+    hw[me].fp.q[3] = mv[SV(v)].tok = ++uniq;
+    for (u32 i = 0; i < NEL1; i++)
+        *el1_reg(i) = el1_val(uniq, i);
 }
 static void leave(struct vcpu *v)
 {
     CK(14, percpu[me].cur_vcpu == v && hw[me].res == v, VN " exits into another's frame", VA(v));
     hw[me].in_guest = false;
     v->regs.x[5] = mv[SV(v)].gpr = ++uniq;
+    mv[SV(v)].vcval = R(me, CNTV_CVAL);
+    mv[SV(v)].pcval = R(me, CNTP_CVAL);
+    mv[SV(v)].pctl = R(me, CNTP_CTL);
     mark(v);
 }
 /* the frames below hv_restore's caller are gone: so is what ASan knows of them */
@@ -4273,6 +4311,20 @@ static void case_rt_cntp_cpu_off(void)      /* its timer, left on, comes due whi
         takes30("after a CPU_OFF");
     }
 }
+/* its CNTP was on when it was last switched out: a CPU_ON finds it off (enter) */
+static void case_rt_cntp_cpu_on(void)
+{
+    start_rt(2);
+    cntp(3, SOON);
+    rt_pause();
+    PRE(V2->arch.cntp_ctl == 3U && V2->arch.cntp_cval != 0U && sched_vm_resume(&vm[2]) == 0);
+    run(2, v2_in_guest);
+    todo[SV(V2)] = TD_OFF_NOW;
+    to_off();
+    on_again();
+    run(2, v2_up);
+    PRE(v2_up());
+}
 static void case_rt_cntp_reset(void)
 {
     start_rt30(1);
@@ -5523,6 +5575,7 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "PMU overflow in Group 0, a sibling makes it Group 1", case_rt_pmu_group },
     { "real-time CNTP: due at each step of a pause", case_rt_cntp_pause_race },
     { "real-time CNTP: due while OFF", case_rt_cntp_cpu_off },
+    { "real-time CNTP: a CPU_ON after a switch-out", case_rt_cntp_cpu_on },
     { "real-time CNTP: reset in its handler", case_rt_cntp_reset },
     { "real-time CNTP: the pCPU's next VMs", case_rt_cntp_next },
     { "real-time CNTP: PPI 30 left enabled", case_rt_cntp_left },
@@ -5649,8 +5702,10 @@ static void one_run(void)
         percpu[p].online = 1;
         hw[p].en27 = true;
         R(p, CNTFRQ) = freq;
+        R(p, CNTVOFF) = ~0ULL;              /* UNKNOWN at reset */
         R(p, DFR0) = 1ULL << 8;             /* PMUv3, one counter */
         R(p, PMCR) = 1ULL << 11;
+        R(p, PFR0) = 1ULL << 28;            /* FEAT_RAS */
         R(p, VTR) = (4ULL << 29) | (4ULL << 26) | 3ULL;     /* 5 bits, 4 list registers */
     }
     vgic_probe();
