@@ -4820,6 +4820,9 @@ static void pt_port_reset(struct pci_vdev *d)
     struct usb_dev *u;
     struct reset_log r;
     struct trb e;
+    FILE *err = stderr;
+    char *said = NULL;
+    size_t nsaid = 0;
     int n0, k, psc, calls, ok;
 
     pt_gone = pt_gone2 = 0;
@@ -4947,17 +4950,25 @@ static void pt_port_reset(struct pci_vdev *d)
     TEST_ASSERT(psc == 0 && pt_nsubmit == calls && *g8(BUF) == 0xee && (rd32(0x450) & 0x200013) == 0x200003);
 
     /* usbfs refuses interface 1 back after the reset: both go back to
-     * the Service VM, the device leaves the guest's port */
+     * the Service VM, the device leaves the guest's port. A driver that
+     * does not come back is told on the DM's stderr stream, not on fd 2:
+     * the guest is waiting (dm_log.c) */
     pt_slot();
     wr32(0x450, 0x200 | 0x20000 | 0x200000);
     loop_pass();
     n0 = pt_nreset;
     pt_nlog = 0;
     pt_claim_err = 2;
+    pt_connect_err = EIO;
+    stderr = open_memstream(&said, &nsaid);
     wr32(0x450, 0x200 | 0x10);
     for (k = 0; k < 4; k++)
         loop_pass();
-    pt_claim_err = 0;
+    (void)fclose(stderr);
+    stderr = err;
+    pt_claim_err = pt_connect_err = 0;
+    TEST_ASSERT(strstr(said, "interface 0 connect: ") != NULL && strstr(said, "interface 1 connect: ") != NULL);
+    free(said);
     r = reset_log();
     ok = pt_nreset == n0 + 1 && (rd32(0x450) & 0x220013) == 0x20000;
     TEST_ASSERT(ok && "a device usbfs takes back only in part leaves the port");

@@ -2033,9 +2033,19 @@ def run(log):
         # serve what is owed, stop, pause, destroy); it is refused with its
         # DM alive, for a VM no DM launched, and with any launch option.
         q.focus(0)
-        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "> /tmp/dmr.log 2>&1 & echo $! > /tmp/dmr.pid")
+        # Its lines go to a pipe nobody reads, with room for two pages: VM2
+        # fills it by having its console negotiate again (a line of 59
+        # bytes each time), and is served on.
+        q.command("mkfifo /tmp/dmr.ff && { sleep 100000 <>/tmp/dmr.ff & } && echo $! > /tmp/dmr.rd && "
+                  "head -c 57344 /dev/zero > /tmp/dmr.ff && "
+                  f"{{ /hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--vcon > /tmp/dmr.ff 2>&1 & echo $! > /tmp/dmr.pid; }")
         vm2_shell(q)
+        q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && insmod /virtio_console.ko")
+        t0 = time.monotonic()
+        q.command("cd /sys/bus/virtio/drivers/virtio_console && d=$(ls -d virtio*) && for i in $(seq 200); do "
+                  "echo $d > unbind && echo $d > bind || break; done; cd /; test $i = 200", timeout=60)
+        took = time.monotonic() - t0
         q.focus(0)
         busy = dm_says(q.command("/hyper-dm --vmid 2 --reclaim; echo rc=$?; "
                                  "kill -0 $(cat /tmp/dmr.pid) && echo rc=alive"))
@@ -2062,6 +2072,11 @@ def run(log):
         assert total >= 64 and free == total - 64, (total, free)    # VM2's 128 MB in 2 MB pages
         kill = dm_says(q.command("kill -9 $(cat /tmp/dmr.pid); wait $(cat /tmp/dmr.pid); echo rc=$?"))
         assert kill == ["rc=137"], kill
+        full = q.command("timeout 2 cat /tmp/dmr.ff | wc -c; kill $(cat /tmp/dmr.rd); rm /tmp/dmr.ff")
+        full = int(re.search(r"^\d+$", full, re.M).group())     # the shell says "Terminated" too
+        assert full > 57344 + 4000, f"{full} bytes in the pipe: it had room to the end"
+        print(f"VM2's console bound 200 times in {took:.1f} s, its DM's log in a pipe nobody read ({full} bytes)",
+              flush=True)
         assert huge() == (total, free), "the dead DM's RAM is still pinned"
         # an ECAM read: the dead DM's host bridge, a request nobody takes
         q.focus(2)
